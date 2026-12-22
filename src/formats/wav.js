@@ -25,7 +25,7 @@
     sound.bits = f.u16le('Number of bits per sample', {
       value: v => `${v}${v > 0 && v <= 32 ? `, so ${num(2 ** v)} possible positions` : ''}`, is: 'How precisely each measurement is stored. 8 bits give a faint hiss, as on early computers. 16 bits are what a CD uses. 24 bits leave room for editing.',
       change: 'Read 16-bit sound as 8-bit and each number falls apart into a useful half and a random half: you would hear the tune under heavy noise, at half speed.',
-      problem: v => (perSecond !== (sound.rate * sound.channels * v) / 8 && [1, 3].includes(sound.coding) ? `The numbers contradict each other: ${num(sound.rate)} × ${sound.channels} × ${v / 8} bytes is not ${num(perSecond)} bytes per second.` : undefined),
+      problem: v => (perSecond !== sound.rate * sound.channels * Math.ceil(v / 8) && [1, 3].includes(sound.coding) ? `The numbers contradict each other: ${num(sound.rate)} × ${sound.channels} × ${plural(Math.ceil(v / 8), 'byte')} is not ${num(perSecond)} bytes per second.` : undefined),
     });
     if (f.left >= 2) f.u16le('Size of extra settings', { kind: 'size', value: v => plural(v, 'byte'), is: 'How many bytes of further settings follow.', change: 'The extra settings would be misread.' });
     if (sound.coding === 0xfffe && f.left >= 22) {

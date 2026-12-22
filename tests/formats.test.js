@@ -66,11 +66,12 @@ test('WAV: 8-bit, 24-bit and decimal samples', async () => {
   const make = (coding, bits, sound) => {
     const b = new Uint8Array(44 + sound.length), v = new DataView(b.buffer), put = (s, at) => b.set(new TextEncoder().encode(s), at);
     put('RIFF', 0); v.setUint32(4, b.length - 8, true); put('WAVEfmt ', 8); v.setUint32(16, 16, true); v.setUint16(20, coding, true); v.setUint16(22, 1, true);
-    v.setUint32(24, 8000, true); v.setUint32(28, 1000 * bits, true); v.setUint16(32, bits / 8, true); v.setUint16(34, bits, true); put('data', 36); v.setUint32(40, sound.length, true); b.set(sound, 44);
+    v.setUint32(24, 8000, true); v.setUint32(28, 8000 * Math.ceil(bits / 8), true); v.setUint16(32, Math.ceil(bits / 8), true); v.setUint16(34, bits, true); put('data', 36); v.setUint32(40, sound.length, true); b.set(sound, 44);
     return b;
   };
   assert.match((await look(make(1, 8, [128, 0]))).get('Sample 1').value, /pulled in 100%/);
   assert.equal((await look(make(1, 24, [0, 0, 0xc0]))).get('Sample 0').raw, -4194304);
+  assert.deepEqual((await look(make(1, 12, [0, 0]))).problems, []); // 12 bits live in 2 bytes, that is not a contradiction
   assert.match((await look(make(3, 32, [0, 0, 0, 0x3f]))).get('Sample 0').value, /pushed out 50%/);
 });
 
