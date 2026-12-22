@@ -1,0 +1,71 @@
+<!doctype html>
+<!-- Author: Minakus -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The page may not talk to any server: no fetch, no forms, no remote pictures. -->
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; img-src blob: data:; media-src blob:; object-src 'none'; frame-src 'none'">
+<meta name="description" content="Drop a file, point at any byte, and read in plain English what it does.">
+<title>Bytetour: every byte, explained</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23385a92'/%3E%3Crect x='5' y='9' width='22' height='5' rx='2.5' fill='%23fff'/%3E%3Crect x='5' y='18' width='9' height='5' rx='2.5' fill='%23ffd27a'/%3E%3Crect x='16' y='18' width='11' height='5' rx='2.5' fill='%23fff' opacity='.55'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="#">Bytetour</a>
+  <nav class="rooms" id="rooms" aria-label="Sample files"></nav>
+  <label class="button open">Open a file<input type="file" id="picker"></label>
+  <button class="button quiet" id="theme" type="button">Dark</button>
+</header>
+
+<main id="lobby" class="lobby">
+  <h1>Point at a byte. Read what it does.</h1>
+  <div class="strip" id="strip" tabindex="0" role="application" aria-label="The first bytes of a PNG picture. Use the arrow keys." aria-describedby="strip-says"></div>
+  <div class="placard" aria-live="polite">
+    <p class="says" id="strip-says"></p>
+    <p id="strip-is"></p>
+  </div>
+  <p class="invite">Those are the first 33 bytes of a real picture. Drop any PNG, GIF, ZIP, WAV or SQLite file on this page to see the rest, or start with a sample.</p>
+  <div class="samples" id="samples"></div>
+  <p class="promise">Your file stays on your computer. There is no server, and this page is not allowed to contact one.</p>
+  <p class="notice" id="notice" role="alert"></p>
+</main>
+
+<main id="hall" class="hall" hidden>
+  <section class="guide" aria-label="Contents of the file">
+    <h1 id="filename"></h1>
+    <p id="summary"></p>
+    <div id="preview"></div>
+    <div id="problems"></div>
+    <h2 id="contents">What is in it</h2>
+    <div id="tree" class="tree"></div>
+  </section>
+  <section class="case" aria-label="Bytes">
+    <div id="grid" class="grid" tabindex="0" role="application" aria-label="Bytes of the file. Arrow keys move, N and P jump between fields, T starts the tour." aria-describedby="says"></div>
+    <ul id="legend" class="legend"></ul>
+  </section>
+  <section class="labels" id="labels" aria-label="Explanation">
+    <div id="tour"></div>
+    <div id="broken"></div>
+    <article id="label" class="placard" aria-live="polite"></article>
+    <p class="keys"><kbd>←</kbd> <kbd>→</kbd> move, <kbd>N</kbd> <kbd>P</kbd> next and previous field, <kbd>T</kbd> tour. Click a byte to hold it, <kbd>Esc</kbd> to let go.</p>
+  </section>
+</main>
+<div class="curtain" id="curtain" hidden>Let go to open it</div>
+
+<script src="src/core.js"></script>
+<!-- One line per format. Yours goes here too. -->
+<script src="src/formats/png.js"></script>
+<script src="src/formats/gif.js"></script>
+<script src="src/formats/zip.js"></script>
+<script src="src/formats/wav.js"></script>
+<script src="src/formats/sqlite.js"></script>
+<script src="samples/samples.js"></script>
+<script src="src/ui/label.js"></script>
+<script src="src/ui/grid.js"></script>
+<script src="src/ui/tree.js"></script>
+<script src="src/ui/preview.js"></script>
+<script src="src/ui/app.js"></script>
+</body>
+</html>
