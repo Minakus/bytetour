@@ -66,6 +66,16 @@
     } catch { return false; } // the only way read() fails here is bad compressed data
   }
 
+  // The checksum zlib puts behind compressed data.
+  function adler32(bytes, sum = 1) {
+    let a = sum & 65535, b = sum >>> 16;
+    for (let i = 0; i < bytes.length;) {
+      for (const stop = Math.min(i + 3800, bytes.length); i < stop; i++) { a += bytes[i]; b += a; }
+      a %= 65521; b %= 65521;
+    }
+    return b * 65536 + a;
+  }
+
   const decode = (bytes, encoding = 'utf-8') => new TextDecoder(encoding).decode(bytes);
 
   // ---- the cursor ----
@@ -310,6 +320,6 @@
   globalThis.bytetour = {
     format: x => formats.push(x), formats, KINDS,
     open, locate, find, childrenOf, childAt, sentence, sum,
-    num, plural, hex, quote, size, crc32, inflate, decode,
+    num, plural, hex, quote, size, crc32, adler32, inflate, decode,
   };
 })();

@@ -2,7 +2,7 @@
 // PNG. Specification: https://www.w3.org/TR/png-3/
 (function () {
   'use strict';
-  const { num, plural, hex, quote, size, crc32, inflate } = bytetour;
+  const { num, plural, hex, quote, size, crc32, adler32, inflate } = bytetour;
 
   // color type -> [name, numbers per pixel, allowed bit depths]
   const COLOR = {
@@ -115,6 +115,13 @@
     if (info.width && info.height && color) f.facts.summary = `A picture ${num(info.width)} pixels wide and ${num(info.height)} high, in ${color[0]}.`;
   }
 
+  // Is this checksum somewhere in the last bytes of the compressed data?
+  async function endsWith(parts, sum) {
+    const tail = new DataView(await new Blob(parts).slice(-1024).arrayBuffer());
+    for (let i = tail.byteLength - 4; i >= 0; i--) if (tail.getUint32(i) === sum) return true;
+    return false;
+  }
+
   function imageData(f, length, info, isLast) {
     const first = !info.parts.length;
     info.parts.push(f.bytes.subarray(f.pos, f.pos + length));
@@ -147,16 +154,21 @@
       });
     }
     const tail = isLast && left > 4 ? 4 : 0;
-    const rowBytes = Math.ceil((info.width * info.channels * info.depth) / 8) + 1;
-    const unpacked = info.interlaced ? 0 : rowBytes * info.height;
+    const pass = (w, h) => (w > 0 && h > 0 ? (Math.ceil((w * info.channels * info.depth) / 8) + 1) * h : 0);
+    // The seven passes of an interlaced picture: first column, first row, step across, step down.
+    const unpacked = info.interlaced
+      ? [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]].reduce((n, [x, y, dx, dy]) => n + pass(Math.ceil((info.width - x) / dx), Math.ceil((info.height - y) / dy)), 0)
+      : pass(info.width, info.height);
     if (left > tail) {
       f.data(left - tail, first ? 'Squeezed pixels' : 'Next part of the squeezed pixels', {
         value: size(left - tail),
         is: `Every row of the picture, packed so that frequent values take a few bits and repeats become “copy what you saw a moment ago”.${unpacked ? ` Unpacked, the whole picture is ${size(unpacked)}.` : ''} No single byte here is a pixel: codes start and stop in the middle of bytes.`,
         change: 'One wrong bit makes the unpacker lose its place, and everything after that point is misread. That is why a damaged picture is often fine at the top and broken from some row down.',
         verify: isLast ? async () => {
-          let got = 0;
-          const whole = await inflate(new Blob(info.parts), 'deflate', piece => { got += piece.length; return got <= unpacked + 65536 || !unpacked; });
+          let got = 0, sum = 1;
+          const whole = await inflate(new Blob(info.parts), 'deflate', piece => { got += piece.length; sum = adler32(piece, sum); return got <= unpacked + 65536 || !unpacked; });
+          // Spare bytes behind the compressed data make unpackers complain, but nothing is lost if the final checksum fits.
+          if (!whole && got >= unpacked && await endsWith(info.parts, sum)) return;
           if (!whole) return `Unpacking fails. The compressed data is damaged${got ? ` somewhere after the first ${size(got)} of pixels` : ' near its beginning'}.`;
           if (unpacked && got < unpacked) return `The data unpacks, but gives only ${size(got)} of pixels where the header promised ${size(unpacked)}.`;
         } : undefined,

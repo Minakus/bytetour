@@ -52,13 +52,16 @@ class AgainstPython(unittest.TestCase):
         self.assertEqual(seen, len(ours))
         self.assertEqual(raws(result, "Checksum of the unpacked pixels"), [zlib.adler32(zlib.decompress(packed))])
 
-    def check_zip(self, data):
+    def check_zip(self, data, all_directories=True):
         result = explain(data)
         self.assertEqual(result["problems"], [])
         with zipfile.ZipFile(io.BytesIO(data)) as z:
+            self.assertIsNone(z.testzip())
             infos = z.infolist()
         self.assertEqual([x["name"] for x in result["facts"]["list"]], [i.filename for i in infos])
         self.assertEqual(raws(result, "Checksum, second copy"), [i.CRC for i in infos])
+        if not all_directories:  # places are then counted from the start of the second archive
+            return
         self.assertEqual(raws(result, "Where the file starts"), [i.header_offset for i in infos])
         dates = [f["value"] for f in result["fields"] if f["name"] == "Date"][-len(infos):]
         self.assertEqual(dates, ["%04d-%02d-%02d" % i.date_time[:3] for i in infos])
@@ -322,6 +325,116 @@ class AgainstPython(unittest.TestCase):
         data = bytearray(sample("birds.db"))
         data[28:32], data[92:96] = struct.pack(">I", 99), struct.pack(">I", 1)
         self.assertEqual(explain(bytes(data))["problems"], [])
+
+    def test_sqlite_long_definitions(self):
+        """The CREATE statement itself can continue on other pages."""
+        names = ["name", "email", "phone", "street", "city", "country", "company", "website", "birthday", "notes"]
+        for filler in range(380, 460, 5):
+            with self.subTest(filler=filler):
+                columns = ",".join(f"{n} TEXT /* {'x' * filler} */" for n in names)
+                rows = [tuple(f"{n}:{r}" for n in names[:-1]) + ("red, green, blue, tea, walks, jazz" + " :)" * (r == 2),) for r in range(5)]
+                result, _ = self.database(f"CREATE TABLE contacts ({columns})", [("INSERT INTO contacts VALUES (?,?,?,?,?,?,?,?,?,?)", rows)], 4096)
+                for n in names[:-1]:
+                    self.assertEqual(sorted(raws(result, f"Value of {n}"))[-5:], [f"{n}:{r}" for r in range(5)])
+
+    def test_sqlite_the_word_stored(self):
+        for label in ("TEXT AS (a || '!') REFERENCES stored (id)", "TEXT CONSTRAINT stored AS (a || '!')", "TEXT AS (a || '!') CONSTRAINT stored NOT NULL", "stored AS (a || '!')"):
+            with self.subTest(label=label):
+                result, _ = self.database(f"CREATE TABLE stored (id TEXT PRIMARY KEY); CREATE TABLE t (a TEXT, label {label}, city TEXT); INSERT INTO t (a, city) VALUES ('AAA', 'Paris')")
+                self.assertEqual((raws(result, "Value of city"), raws(result, "Value of label")), (["Paris"], []))
+
+    def test_sqlite_without_any_table(self):
+        self.assertEqual(self.database("PRAGMA user_version = 5")[0]["facts"]["list"], [])
+
+    def test_sqlite_with_a_tail(self):
+        for tail in (1, 100, 1023, 1024, 1500):
+            result = explain(sample("birds.db") + b"\0" * tail)
+            self.assertEqual((result["problems"], result["facts"]["list"]), ([], [{"name": "birds", "rows": 5}]))
+
+    def test_sqlite_large_numbers(self):
+        numbers = [2 ** 53 + 1, -2 ** 63 + 1, 2 ** 63 - 1, -2 ** 53 - 1, 12345678901]
+        result, _ = self.database("CREATE TABLE t (id INTEGER PRIMARY KEY, n INT)", [("INSERT INTO t VALUES (?, ?)", [(n, n) for n in numbers])])
+        for name in ("Value of n", "Row number"):
+            shown = [int(f["value"].replace(",", "")) for f in result["fields"] if f["name"] == name]
+            self.assertEqual(sorted(shown)[:2] + sorted(shown)[-3:], sorted(numbers), name)
+
+    def test_sqlite_unusual_spaces_in_names(self):
+        for space in "\u00a0\u3000\u2003\ufeff":
+            result, _ = self.database(f"CREATE TABLE t (first{space}name TEXT, b TEXT); INSERT INTO t VALUES ('AAA', 'BBB')")
+            self.assertEqual(raws(result, f"Value of first{space}name"), ["AAA"])
+
+    def test_zip_grown_by_appending(self):
+        """A new directory behind the old one, two archives in a row, and gaps that look like ZIP parts."""
+        old = sample("recipes.zip")
+        end = old.rindex(b"PK\5\6")
+        start = zipfile.ZipFile(io.BytesIO(old)).start_dir
+        name, text = b"new.txt", b"second"
+        entry = struct.pack("<5H3I2H", 20, 0, 0, 0, 33, zlib.crc32(text), len(text), len(text), len(name), 0)
+        directory = old[start:end] + b"PK\1\2" + struct.pack("<H", 20) + entry + struct.pack("<3H2I", 0, 0, 0, 0, len(old)) + name
+        grown = old + b"PK\3\4" + entry + name + text
+        grown += directory + b"PK\5\6" + struct.pack("<4H2IH", 0, 0, 4, 4, len(directory), len(grown), 0)
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as z:
+            z.writestr("only.txt", "in the second archive")
+        for data in (grown, old + buffer.getvalue(), old + old):
+            self.check_zip(data, all_directories=False)
+        for mark in (b"PK\1\2", b"PK\5\6", b"PK\3\4", b"PK\6\6"):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as z:
+                z.writestr("a.txt", "one")
+                z.fp.write(mark + b"\1" * 60)
+                z.start_dir = z.fp.tell()
+                z.writestr("b.txt", "two")
+            self.check_zip(buffer.getvalue())
+
+    def test_spare_bytes_behind_compressed_data(self):
+        for text in (b"some text", random.Random(2).randbytes(3_000_000)):
+            packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+            packed = packer.compress(text) + packer.flush() + b"\0\0"
+            head = struct.pack("<5H3I2H", 20, 0, 8, 0, 33, zlib.crc32(text), len(packed), len(text), 1, 0)
+            front = b"PK\3\4" + head + b"a" + packed
+            directory = b"PK\1\2" + struct.pack("<H", 20) + head + struct.pack("<3H2I", 0, 0, 0, 0, 0) + b"a"
+            self.check_zip(front + directory + b"PK\5\6" + struct.pack("<4H2IH", 0, 0, 1, 1, len(directory), len(front), 0))
+        chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+        for side in (4, 900):
+            pixels = zlib.compress(b"".join(b"\0" + random.Random(y).randbytes(3 * side) for y in range(side)))
+            for spare in (b"", b"\0" * 3):
+                png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", pixels + spare) + chunk(b"IEND", b"")
+                self.assertEqual(explain(png)["problems"], [])
+            broken = bytearray(pixels)
+            broken[-1] ^= 1
+            png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", bytes(broken)) + chunk(b"IEND", b"")
+            self.assertEqual(len(explain(png)["problems"]), 1)
+
+    def test_zip_says_when_it_did_not_check(self):
+        for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", method) as z:
+                z.writestr("a.txt", "text " * 50)
+            result = explain(buffer.getvalue())
+            self.assertEqual(result["problems"], [])
+            self.assertIn("not checked", [f["value"] for f in result["fields"] if f["name"] == "Squeezed file"][0])
+
+    def test_zip_copies_that_disagree(self):
+        data = sample("recipes.zip")
+        for at in (30, 8):  # first letter of the name, method
+            hurt = bytearray(data)
+            hurt[at] ^= 1
+            self.assertIn("The two copies disagree", " ".join(explain(bytes(hurt))["problems"]))
+
+    def test_wav_without_sound(self):
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(8000)
+            w.writeframes(b"")
+        empty = buffer.getvalue()
+        with_note = empty + b"LIST" + struct.pack("<I", 18) + b"INFOINAM" + struct.pack("<I", 6) + b"Hello\0"
+        with_note = with_note[:4] + struct.pack("<I", len(with_note) - 8) + with_note[8:]
+        for data in (empty, with_note, with_note + b"tail", empty + b"\0" * 9):
+            self.assertEqual(explain(data)["problems"], [])
+        self.assertEqual(raws(explain(with_note), "Title"), ["Hello\0"])
+        crashed = empty[:4] + b"\0\0\0\0" + empty[8:] + b"\1\2" * 50
+        self.assertIn("never filled in", " ".join(explain(crashed)["problems"]))
 
     def test_gif_with_a_tail(self):
         self.assertEqual(explain(sample("bounce.gif") + b"\0\0")["problems"], [])

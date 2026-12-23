@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  const TOKEN = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]|[(),;]|(?:(?!--|\/\*)[^\s(),;"'`[])+/g;
+  const TOKEN = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]|[(),;]|(?:(?!--|\/\*)[^ \t\n\f\r(),;"'`[])+/g; // SQLite counts other Unicode spaces as letters
 
   // Words, quoted names and nested lists: “a (b, c)” becomes [a, [b, ',', c]].
   function read(sql) {
@@ -44,7 +44,7 @@
       if (!first || Array.isArray(first)) return;
       const isColumn = !/^(CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN)$/.test(first.word || '');
       const rest = isColumn ? part.slice(1) : part, as = rest.findIndex((t, i) => t.word === 'AS' && Array.isArray(rest[i + 1]));
-      if (isColumn) columns.push({ name: first.name, computed: as >= 0 && find(rest, 'STORED') < 0 }); // computed on reading, so not in the file
+      if (isColumn) columns.push({ name: first.name, computed: as >= 0 && (rest[as + 2] || {}).word !== 'STORED' }); // computed on reading, so not in the file
       const k = find(rest, 'PRIMARY', 'KEY');
       if (k < 0) continue;
       if (Array.isArray(rest[k + 2])) key = split(rest[k + 2]).map(p => p[0] && p[0].name);

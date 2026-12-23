@@ -52,7 +52,7 @@ node tools/dump.js samples/ridges.png
 - It explains; it does not edit or save. Use a hex editor for that.
 - Compressed data is checked, but not explained bit by bit. You cannot point at a byte and get a single pixel.
 - The whole file is read into memory. It is tested with files up to 25 MB.
-- ZIP: encrypted entries and methods other than "stored" and "deflate" are shown but not checked. Old names with accents, written without the Unicode switch, can look wrong.
+- ZIP: encrypted entries and methods other than "stored" and "deflate" are not checked, and say so. Old names with accents, written without the Unicode switch, can look wrong.
 - WAV: only uncompressed sound is taken apart into samples.
 - SQLite: a separate `-wal` file is not read, so very recent changes can be missing, also from the row counts. Column names come from the `CREATE` statement stored in the file. When Bytetour cannot match a statement to the stored values, it says "item 1", "item 2" instead of guessing, and it shows no row count for virtual tables.
 - "No problems" means that nothing contradicts itself in the parts Bytetour checks. It is not a guarantee that the file is healthy, and extra bytes after the end of a file are shown, but not called a problem.

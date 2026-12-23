@@ -8,14 +8,16 @@
   const ENCODINGS = { 1: 'utf-8', 2: 'utf-16le', 3: 'utf-16be' };
 
   // SQLite's variable-length number: 7 bits per byte, the top bit means "one more byte follows".
-  function varint(bytes, at) {
+  // exact keeps numbers JavaScript cannot hold as BigInt instead of rounding them.
+  const plain = v => (Number.isSafeInteger(Number(v)) ? Number(v) : v);
+  function varint(bytes, at, exact) {
     let v = 0n;
     for (let i = 0; i < 9; i++) {
       const b = bytes[at + i];
       if (b === undefined) return [0, 1];
-      if (i === 8) return [Number(BigInt.asIntN(64, (v << 8n) | BigInt(b))), 9];
+      if (i === 8) { v = BigInt.asIntN(64, (v << 8n) | BigInt(b)); return [exact ? plain(v) : Number(v), 9]; }
       v = (v << 7n) | BigInt(b & 127);
-      if (!(b & 128)) return [Number(v), i + 1];
+      if (!(b & 128)) return [exact ? plain(v) : Number(v), i + 1];
     }
   }
 
@@ -34,7 +36,7 @@
     if (code === 7) return new DataView(b.buffer, b.byteOffset, 8).getFloat64(0);
     let v = 0n;
     for (const x of b) v = (v << 8n) | BigInt(x);
-    return Number(BigInt.asIntN(n * 8, v));
+    return plain(BigInt.asIntN(n * 8, v));
   }
 
   // How many bytes of a row stay on its own page before the rest moves to overflow pages.
@@ -64,7 +66,22 @@
     const [payload, k] = varint(db.bytes, p); p += k;
     if (page.type === 13) p += varint(db.bytes, p)[1];
     const local = localSize(db, payload, page.type === 13);
-    return { payload, local, overflow: local < payload ? u32(db, p + local) : 0 };
+    return { payload, local, start: p, overflow: local < payload ? u32(db, p + local) : 0 };
+  }
+
+  // All bytes of a row, collected from its overflow pages too. Undefined if some are missing.
+  function wholeRow(db, page, at) {
+    const { payload, local, start, overflow } = measure(db, page, at);
+    if (!(payload <= db.bytes.length)) return;
+    const out = new Uint8Array(payload);
+    out.set(db.bytes.subarray(start, start + local));
+    for (let have = local, o = overflow; have < payload; o = u32(db, pageStart(db, o))) {
+      const from = pageStart(db, o), n = Math.min(payload - have, db.usable - 4);
+      if (!(o > 1) || from + 4 + n > db.bytes.length) return;
+      out.set(db.bytes.subarray(from + 4, from + 4 + n), have);
+      have += n;
+    }
+    return out;
   }
 
   // Walk a tree of pages once, to learn which page belongs to which table, and count the rows.
@@ -78,7 +95,7 @@
     if (page.type !== 5) {
       for (const c of page.cells) {
         for (let o = measure(db, page, c).overflow; o && !db.overflow.has(o) && pageStart(db, o) < db.bytes.length; o = u32(db, pageStart(db, o))) db.overflow.set(o, owner);
-        if (onRow && isTable) onRow(c);
+        if (onRow && isTable) onRow(page, c);
       }
     }
     if (page.inner) {
@@ -93,14 +110,13 @@
   function readSchema(db) {
     const master = { name: 'list of tables', columns: ['type', 'name', 'tbl_name', 'rootpage', 'sql'] };
     const items = [];
-    walk(db, 1, master, at => {
-      let [, n] = varint(db.bytes, at); at += n;
-      [, n] = varint(db.bytes, at); at += n;
-      const [headerSize, first] = varint(db.bytes, at);
-      const codes = [];
-      for (let p = at + first; p < at + headerSize && codes.length < 5;) { const [c, k] = varint(db.bytes, p); codes.push(c); p += k; }
-      let p = at + headerSize;
-      const [type, name, table, root, sql] = codes.map(c => { const v = readValue(db, p, c); p += serial(c)[1]; return v; });
+    walk(db, 1, master, (page, at) => {
+      const bytes = wholeRow(db, page, at); // a long CREATE statement continues on other pages
+      if (!bytes) return;
+      const [headerSize, first] = varint(bytes, 0), codes = [];
+      for (let p = first; p < headerSize && codes.length < 5;) { const [c, k] = varint(bytes, p); codes.push(c); p += k; }
+      let p = headerSize;
+      const [type, name, table, root, sql] = codes.map(c => { const v = readValue({ bytes, encoding: db.encoding }, p, c); p += serial(c)[1]; return v; });
       if (typeof name === 'string') items.push({ type, name, table, root, sql });
     });
     for (const x of items.filter(x => x.type === 'table')) {
@@ -140,7 +156,7 @@
     w('u32be', 'Structure format', { value: String, is: 'Which features the list of tables may use. 4 is the current one, since 2006.', change: 'A higher number means “too new”, and SQLite refuses.' });
     w('u32be', 'Suggested memory', { kind: 'size', value: v => (v ? plural(v, 'page') : '0, no suggestion'), is: 'How many pages a program should keep in memory. No longer used.', change: 'Nearly nothing.' });
     w('u32be', 'Self-shrinking', { value: v => (v ? 'on' : 'off'), is: 'Whether the file may shrink by itself when data is deleted. If it is on, extra pages keep track of what is where.', change: 'SQLite would expect bookkeeping pages that do not exist.' });
-    w('u32be', 'Text encoding', { value: v => `${v}, ${{ 1: 'UTF-8', 2: 'UTF-16, small part first', 3: 'UTF-16, big part first' }[v] || 'which has no meaning'}`, is: 'How letters are turned into bytes, everywhere in this database. It is decided once, when the database is created.', change: 'Every word in the database would turn into strange symbols, though none of them has been touched.', problem: v => (ENCODINGS[v] ? undefined : 'This has to be 1, 2 or 3.') });
+    w('u32be', 'Text encoding', { value: v => `${v}, ${{ 0: 'not chosen yet', 1: 'UTF-8', 2: 'UTF-16, small part first', 3: 'UTF-16, big part first' }[v] || 'which has no meaning'}`, is: 'How letters are turned into bytes, everywhere in this database. It is decided once, when the first table is created.', change: 'Every word in the database would turn into strange symbols, though none of them has been touched.', problem: v => (v <= 3 ? undefined : 'This has to be 1, 2 or 3, or 0 while there is no table yet.') });
     w('u32be', 'Version number of the app', { value: num, is: 'Free for the program that owns the database. Apps use it to remember which version of their tables this is.', change: 'The app might try to upgrade tables that are up to date.' });
     w('u32be', 'Step-by-step shrinking', { value: v => (v ? 'yes' : 'no'), is: 'Whether shrinking happens bit by bit when asked, instead of at once.', change: 'Nothing, unless self-shrinking is on.' });
     w('u32be', 'Owner mark', { kind: 'signature', value: v => (v ? hex(v, 8) : '0, not set'), is: 'A number an app can set to say “this database is mine”. Few do.', change: 'Tools that recognize app files by this number would be misled.' });
@@ -150,7 +166,7 @@
   }
 
   function varField(f, name, options) {
-    const [v, n] = varint(f.bytes, f.pos);
+    const [v, n] = varint(f.bytes, f.pos, options.exact);
     const parts = Array.from(f.bytes.subarray(f.pos, f.pos + n));
     return f.field(n, name, v, {
       ...options,
@@ -167,10 +183,10 @@
     const isIndex = !isTable && owner && owner.type === 'index', what = isIndex ? 'Index entry' : 'Row';
     let p = at + (page.inner ? 4 : 0);
     let [payload, k] = varint(f.bytes, p); p += k;
-    const [rowid, k2] = page.type === 13 ? varint(f.bytes, p) : [0, 0]; p += k2;
+    const [rowid, k2] = page.type === 13 ? varint(f.bytes, p, true) : [0, 0]; p += k2;
     if (page.type === 5) return f.group(`Signpost ${n + 1}`, { kind: 'pointer', value: 'where some of the rows are', is: 'A big table is split over many pages. This is a sign saying “rows up to this number are on that page”, so SQLite never has to search them all.', change: 'All rows behind this sign would be out of reach.' }, () => {
       f.u32be('Page to go to', { kind: 'pointer', value: v => `page ${num(v)}`, is: 'The page that holds the rows up to the number that follows.', change: 'SQLite would open the wrong page.' });
-      varField(f, 'Highest row number there', { kind: 'pointer', value: num, is: `If you look for a row with a higher number, move on to the next sign. ${FLEX}`, change: 'Some rows would no longer be found, although they are there.' });
+      varField(f, 'Highest row number there', { exact: true, kind: 'pointer', value: num, is: `If you look for a row with a higher number, move on to the next sign. ${FLEX}`, change: 'Some rows would no longer be found, although they are there.' });
     });
     const local = localSize(db, payload, isTable), whole = p - at + local + (local < payload ? 4 : 0);
     if (whole > f.left || payload < 1) {
@@ -184,7 +200,7 @@
     }, () => {
       if (page.inner) f.u32be('Page to go to', { kind: 'pointer', value: v => `page ${num(v)}`, is: 'Everything that sorts before this entry is on that page.', change: 'SQLite would open the wrong page.' });
       varField(f, 'Row size', { kind: 'size', value: v => plural(v, 'byte'), is: `How long the row is, without this number and the next. ${FLEX}`, change: 'SQLite would read part of a neighboring row as if it belonged to this one, or report corruption.' });
-      if (page.type === 13) varField(f, 'Row number', { kind: 'pointer', value: num, is: 'Every row has a number of its own, and rows are kept in this order. That is why finding a row by number is so fast.', change: 'The row would answer to a different number, and be filed in the wrong place.' });
+      if (page.type === 13) varField(f, 'Row number', { exact: true, kind: 'pointer', value: num, is: 'Every row has a number of its own, and rows are kept in this order. That is why finding a row by number is so fast.', change: 'The row would answer to a different number, and be filed in the wrong place.' });
       const start = f.pos, localEnd = start + local;
       const headerSize = varField(f, 'Size of the type list', { kind: 'size', value: v => plural(v, 'byte'), is: 'How long the list of column types is, counting this byte. The values start right after it.', change: 'All values in this row would be read from the wrong place.' });
       const codes = [], listEnd = Math.min(start + headerSize, localEnd);
@@ -207,7 +223,7 @@
         const here = Math.min(bytes, localEnd - f.pos);
         if (!bytes || here <= 0) return;
         const value = here === bytes ? readValue(db, f.pos, code) : kind === 'text' ? decode(f.bytes.subarray(f.pos, f.pos + here), db.encoding) : undefined;
-        const said = typeof value === 'string' ? quote(value, 80) : typeof value === 'number' ? (kind === 'whole number' ? num(value) : String(value)) : size(bytes);
+        const said = typeof value === 'string' ? quote(value, 80) : typeof value === 'number' || typeof value === 'bigint' ? (kind === 'whole number' ? num(value) : String(value)) : size(bytes);
         const start = /^item \d+$/.test(column) ? column : `column “${column}”`;
         f.field(here, `Value of ${column}`, value, {
           kind: kind === 'text' ? 'text' : column === 'row number' ? 'pointer' : 'data', value: said,
@@ -310,8 +326,17 @@
         for (let i = 0; i < count; i++) free.add(f.peek('u32be', at + 8 + 4 * i));
         trunk = f.peek('u32be', at);
       }
+      const tables = items.filter(x => x.type === 'table');
+      // rows is left out when we cannot be sure: better no number than a wrong one.
+      f.facts.list = tables.map(x => ({ name: x.name, ...(x.rows !== undefined ? { rows: x.rows } : { note: x.root ? 'cannot be counted' : 'virtual table' }) }));
+      f.facts.summary = `${plural(tables.length, 'table')} on ${plural(Math.max(1, Math.floor(f.size / db.page)), 'page')} of ${size(db.page)}.${f.peek('u8', 19) === 2 ? ' The newest changes may still be in a separate file ending in -wal.' : ''}`;
+      const stated = f.peek('u32be', 24) === f.peek('u32be', 92) ? f.peek('u32be', 28) : 0;
       for (let n = 1; f.left; n++) {
         const length = pageStart(db, n) + db.page - f.pos, owner = db.owners.get(n), info = pageInfo(db, n), kind = role(db, n);
+        if (length > f.left && n > 1 && n > stated) { // all pages are there, so this is no damage
+          f.data(f.left, 'Bytes after the last page', { kind: 'filler', is: 'Too few bytes for a page. The database is complete without them, and SQLite ignores them.', change: 'Nothing. No page includes these bytes.' });
+          return;
+        }
         if (length > f.left) { f.data(length, `Page ${num(n)}`, {}); return; }
         const what = n === 1 && owner ? owner.name : owner ? `${owner.type} “${owner.name}”` : ROLES[kind];
         f.lazy(length, `Page ${num(n)}: ${what}`, {
@@ -320,10 +345,6 @@
           change: 'Each page stands alone. Damage to this one leaves the others readable.',
         }, g => (owner && info ? treePage(g, db, n) : otherPage(g, db, n, kind)));
       }
-      const tables = items.filter(x => x.type === 'table');
-      // rows is left out when we cannot be sure: better no number than a wrong one.
-      f.facts.list = tables.map(x => ({ name: x.name, ...(x.rows !== undefined ? { rows: x.rows } : { note: x.root ? 'cannot be counted' : 'virtual table' }) }));
-      f.facts.summary = `${plural(tables.length, 'table')} on ${plural(Math.ceil(f.size / db.page), 'page')} of ${size(db.page)}.${f.peek('u8', 19) === 2 ? ' The newest changes may still be in a separate file ending in -wal.' : ''}`;
     },
     tour: [
       ['Name of the format', 'Probably the most used database there is', 'According to its makers, it is in every Android phone, every iPhone and every major browser. A whole database is a single file, and it begins with its own name.'],

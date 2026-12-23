@@ -83,14 +83,17 @@
     const id = f.peekText(4), known = CHUNKS[id];
     const stated = f.peek('u32le', f.pos + 4);
     const label = id.trim() || 'unnamed';
+    // Zero can be the truth: then the size at the start of the file still makes sense.
+    const unfilled = v => v === 0xffffffff || (v === 0 && f.left > 0 && !(sound.end >= f.pos && sound.end <= f.size + 1));
     f.group(`${/^[\x20-\x7e]+$/.test(label) ? label : 'unreadable'}${known ? `: ${known[0]}` : ' chunk'}`, { kind: 'data', value: stated === undefined ? 'cut short' : size(stated + 8), is: known ? known[1] : 'A part Bytetour has no notes on. Players skip what they do not know, thanks to the length.', change: 'A player finds each part by hopping from length to length.' }, () => {
       f.text(4, `Name of ${label}`, { kind: 'signature', encoding: 'latin1', is: `${known ? known[1] : 'Four letters that name this part.'}${label.length < 4 ? ' Names always take four letters, so this one is filled up with a space.' : ''}`, change: id === 'data' || id === 'fmt ' ? 'The player would skip this part as unknown and then complain that there is nothing to play.' : 'The player would skip this part. The sound stays the same.' });
       let length = f.u32le(`Length of ${label}`, {
         kind: 'size', value: v => plural(v, 'byte'), is: `How many bytes belong to this part.${id === 'data' ? ' With 4 bytes for the length, a WAV file cannot go past 4 GB. Long concert recordings do run into this wall.' : ' The next part starts right behind it.'}`,
         change: id === 'data' ? 'Too small, and the recording ends early although the rest is still in the file. Too large, and the player reaches the end of the file while waiting for more.' : 'The player would look for the next part in the wrong place, and probably never find the sound.',
-        problem: v => (id === 'data' && (v === 0xffffffff || (v === 0 && f.left > 0)) ? 'The length was never filled in. The recorder probably stopped before it could go back and write it. Bytetour assumes the sound runs to the end of the file.' : undefined),
+        problem: v => (id === 'data' && unfilled(v) ? 'The length was never filled in. The recorder probably stopped before it could go back and write it. Bytetour assumes the sound runs to the end of the file.' : undefined),
       });
-      if (id === 'data' && (length === 0xffffffff || length === 0)) length = f.left;
+      if (id === 'data' && unfilled(length)) length = f.left;
+      if (id === 'data' && !length) { sound.found = sound.silent = true; }
       if (!length) return;
       if (id === 'data') sound.found = true;
       if (id === 'data') samples(f, length, sound);
@@ -110,14 +113,14 @@
     parse(f) {
       const sound = {};
       f.text(4, 'Container name', { kind: 'signature', is: 'RIFF is a general box for labeled parts, introduced by Microsoft and IBM in 1991. WAV sounds, AVI videos and WebP pictures all live in the same kind of box.', change: 'Players would not recognize the file.' });
-      const end = 8 + f.u32le('Size of the rest', {
+      sound.end = 8 + f.u32le('Size of the rest', {
         kind: 'size', value: v => plural(v, 'byte'), is: 'How much follows after this number. It is always 8 less than the size of the file, because the first 8 bytes do not count themselves.', change: 'Many players shrug and play on. Strict ones say the file is damaged.',
         problem: v => (v + 8 > f.size + 1 ? `This promises ${plural(v + 8 - f.size, 'byte')} more than the file has. It was cut off, or the recorder never came back to fill in the real size.` : undefined),
       });
       f.text(4, 'Contents type', { kind: 'signature', is: 'What is in the box. WAVE means sound.', change: 'The box would be opened, and then nobody would know what to do with it.' });
       // Past the stated end, go on only while the sound is still missing (some recorders leave the size empty).
-      while (f.left && !(sound.found && f.pos >= end)) chunk(f, sound);
-      if (f.left) f.data(f.left, 'Bytes after the end', { kind: 'filler', is: 'The box ended here, going by the size at the start, but the file goes on. Players ignore this part.', change: 'You would hear no difference.' });
+      while (f.left && !(sound.found && f.pos >= sound.end)) chunk(f, sound);
+      if (f.left) f.data(f.left, 'Bytes after the end', { kind: 'filler', is: `The box ended here, going by the size at the start, but the file goes on. Players ignore this part.${sound.silent ? ' The file says that it holds no sound at all. If you expected some, it may be here: a recorder that stops suddenly never gets to write down the length.' : ''}`, change: 'You would hear no difference.' });
     },
     tour: [
       ['Container name', 'A box with labels', 'RIFF does not mean sound. It is a box whose parts each have a name and a length. A player walks from label to label until it finds what it needs.'],

@@ -5,7 +5,7 @@ const bt = require('../src/all.js');
 
 function flatten(file, node = file.root, depth = 0, out = []) {
   const { name, start, end, kind, raw, value, problem } = node;
-  out.push({ depth, name, start, end, kind, raw: ArrayBuffer.isView(raw) ? undefined : raw, value, problem });
+  out.push({ depth, name, start, end, kind, raw: ArrayBuffer.isView(raw) ? undefined : typeof raw === 'bigint' ? String(raw) : raw, value, problem });
   if (node.run) for (let i = 0; i < node.run.count; i++) flatten(file, bt.childAt(node, i), depth + 1, out);
   else for (const child of bt.childrenOf(file, node)) flatten(file, child, depth + 1, out);
   return out;

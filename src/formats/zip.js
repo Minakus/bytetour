@@ -2,7 +2,7 @@
 // ZIP. Specification: https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT
 (function () {
   'use strict';
-  const { num, plural, hex, size, crc32, inflate, decode } = bytetour;
+  const { num, plural, hex, quote, size, crc32, inflate, decode } = bytetour;
 
   const LOCAL = 0x04034b50, CENTRAL = 0x02014b50, END = 0x06054b50, DESCRIPTOR = 0x08074b50;
   const END64 = 0x06064b50, LOCATOR64 = 0x07064b50;
@@ -34,23 +34,29 @@
     const found = new Map(), entries = [];
     let end = f.size - 22;
     while (end >= 0 && end > f.size - 65558 && f.peek('u32le', end) !== END) end--;
-    if (end < 0 || f.peek('u32le', end) !== END) return { found, entries };
+    if (end < 0 || f.peek('u32le', end) !== END) return { found, entries, shift: 0 };
     let at = f.peek('u32le', end + 16), count = f.peek('u16le', end + 10);
     if (f.peek('u32le', end - 20) === LOCATOR64) {
       const record = f.peek('u64le', end - 12);
       if (f.peek('u32le', record) === END64) { count = f.peek('u64le', record + 32); at = f.peek('u64le', record + 48); }
     }
+    // Something glued in front, such as another ZIP? Then every place is counted from where this ZIP begins.
+    const length = f.peek('u32le', end + 12), gap = end - length - at;
+    const shift = gap > 0 && length !== ELSEWHERE && count && f.peek('u32le', at + gap) === CENTRAL ? gap : 0;
+    at += shift;
     const directory = at;
-    while (f.peek('u32le', at) === CENTRAL && f.peek('u32le', at + 42) !== undefined) {
+    while (at < end && f.peek('u32le', at) === CENTRAL && f.peek('u32le', at + 42) !== undefined) {
       const nameLength = f.peek('u16le', at + 28), extra = f.peek('u16le', at + 30), comment = f.peek('u16le', at + 32);
       const x = resolve(f, { crc: f.peek('u32le', at + 16), packed: f.peek('u32le', at + 20), full: f.peek('u32le', at + 24), start: f.peek('u32le', at + 42) }, at + 46 + nameLength, extra);
+      x.start += shift;
+      x.method = f.peek('u16le', at + 10);
       x.name = decode(f.bytes.subarray(at + 46, at + 46 + nameLength));
       found.set(x.start, x); entries.push(x);
       at += 46 + nameLength + extra + comment;
     }
     // Complete: every promised entry was read and every file is where it should be.
     const complete = entries.length === count && entries.every(x => f.peek('u32le', x.start) === LOCAL);
-    return { found, entries, directory, end, complete };
+    return { found, entries, directory, end, complete, shift };
   }
 
   // Fields that appear both in front of a file and in the directory.
@@ -73,7 +79,7 @@
       ],
       change: 'Turn on the last switch and programs ask for a password that does not exist.',
     });
-    info.method = f.u16le('Method', { value: v => `${v}, ${METHODS[v] || 'one Bytetour does not know'}`, is: `${again}How the file was squeezed. Photos and videos are often just stored, because they are compressed already.`, change: 'The program would unpack with the wrong recipe and report damaged data.' });
+    info.method = f.u16le('Method', { problem: () => twins('method'), value: v => `${v}, ${METHODS[v] || 'one Bytetour does not know'}`, is: `${again}How the file was squeezed. Photos and videos are often just stored, because they are compressed already.`, change: 'The program would unpack with the wrong recipe and report damaged data.' });
     f.u16le('Time', {
       value: v => `${String(v >> 11).padStart(2, '0')}:${String((v >> 5) & 63).padStart(2, '0')}:${String((v & 31) * 2).padStart(2, '0')}`,
       is: `${again}When the file was last changed. Hours, minutes and seconds share two bytes. The seconds got only 5 bits, which count to 31, so they are stored halved: a ZIP can only record even seconds.`,
@@ -104,10 +110,11 @@
     return info;
   }
 
-  function nameField(f, info, copy) {
+  function nameField(f, info, copy, twin) {
     // shortcut: names without the Unicode switch are read as UTF-8, add code page 437 if someone meets an old ZIP with accents
     if (!info.nameLength) return '';
     return f.text(info.nameLength, copy ? 'File name, second copy' : 'File name', {
+      problem: v => (twin && twin.name !== v ? `The two copies disagree: the directory calls this file ${quote(twin.name)}. Careful programs refuse to unpack it.` : undefined),
       is: `${copy ? 'The same name as in front of the file. This is the copy your file manager lists. ' : ''}The name, with its folders separated by slashes. A ZIP has no real folders: they exist only because names contain them.`,
       change: copy ? 'The list would show a different name than the one stored next to the data.' : 'Most programs would not notice: they believe the copy at the end of the ZIP.',
     });
@@ -140,30 +147,35 @@
       f.field(4, 'File marker', undefined, mark('3 and 4', 'With 3 and 4 behind them, they mean: here comes a file.', 'The directory at the end would point here, but the program would not find a file and would report damage. A repair tool, which looks for these marks, would miss it.'));
       const own = resolve(f, { crc: f.peek('u32le', start + 14), packed: f.peek('u32le', start + 18), full: f.peek('u32le', start + 22) }, start + 30 + (n || 0), f.peek('u16le', start + 28) || 0);
       own.blank = !own.crc && !own.packed && !own.full; // left empty: the directory knows
+      own.method = f.peek('u16le', start + 8);
       const info = common(f, false, own, twin);
-      nameField(f, info, false);
+      nameField(f, info, false, twin);
       extras(f, info.extraLength, info, false);
       const later = info.flags & 8, marks = [LOCAL, CENTRAL, END64, END];
       const lands = at => zip.found.has(at) || at === zip.directory || marks.includes(f.peek('u32le', at));
       // Trust the directory, unless only the size in front leads to the next part.
-      let { packed, crc, full } = twin && (later || own.blank || lands(f.pos + twin.packed) || !lands(f.pos + own.packed)) ? twin : own;
+      let { packed, crc, full } = twin && (zip.complete || later || own.blank || lands(f.pos + twin.packed) || !lands(f.pos + own.packed)) ? twin : own;
       if (later && !twin) { // no directory to ask: look for the next mark
         packed = 0;
         while (f.pos + packed < f.size && ![DESCRIPTOR, ...marks].includes(f.peek('u32le', f.pos + packed))) packed++;
       }
-      const squeezed = info.method !== 0;
+      const method = twin ? twin.method : info.method, squeezed = method !== 0;
+      const unchecked = info.flags & 1 || ![0, 8].includes(method) || (later && !twin);
+      if (!packed && twin && !squeezed && twin.crc) f.problem(`This file is empty, but its checksum is ${hex(twin.crc, 8)}. For an empty file it has to be zero.`);
       if (packed) {
         const from = f.pos;
         f.data(packed, squeezed ? 'Squeezed file' : 'File contents', {
-          value: `${size(packed)}${squeezed && full ? `, down from ${size(full)}` : ''}`,
-          is: squeezed ? 'The contents, squeezed. Repeated passages are replaced by “go back this far and copy this much”, and common letters get shorter codes than rare ones.' : 'The contents, exactly as they were. For a text file, you can read them in the column on the right.',
+          value: `${size(packed)}${squeezed && full ? `, down from ${size(full)}` : ''}${unchecked ? ', not checked' : ''}`,
+          is: `${unchecked ? 'Bytetour cannot unpack this one, so it does not know whether the contents are intact. ' : ''}${squeezed ? 'The contents, squeezed. Repeated passages are replaced by “go back this far and copy this much”, and common letters get shorter codes than rare ones.' : 'The contents, exactly as they were. For a text file, you can read them in the column on the right.'}`,
           change: squeezed ? 'Everything after the changed spot unpacks to something else, or unpacking stops. The checksum gives it away.' : 'Exactly that one byte of the file changes. The checksum notices.',
           verify: async () => {
             const body = f.bytes.subarray(from, from + packed);
-            if (info.flags & 1 || (squeezed && info.method !== 8) || (later && !twin)) return;
+            if (unchecked) return;
             let real = 0, got = 0, whole = true;
             if (!squeezed) real = crc32(body);
             else whole = await inflate(body, 'deflate-raw', piece => { real = crc32(piece, real); got += piece.length; return got < MAX_CHECK; });
+            // Spare bytes behind the squeezed data make unpackers complain, but the contents are all there.
+            if (!whole && twin && got === full && real === crc) return;
             if (!whole) return 'This file cannot be unpacked: the squeezed data is damaged.';
             if (got < MAX_CHECK && real !== crc && !(twin && !later && real === own.crc)) return `The checksum does not match. The ZIP says ${hex(crc, 8)}, but the unpacked contents add up to ${hex(real, 8)}. The contents or the checksum were changed after packing.`;
           },
@@ -198,7 +210,7 @@
     });
   }
 
-  function theEnd(f) {
+  function theEnd(f, zip) {
     f.group('End of the directory', { kind: 'pointer', value: 'the way in', is: 'Programs start reading a ZIP here, at the very end, and follow the signposts back. That is also why you can glue a ZIP onto a picture and both keep working.', change: 'Without this part, most programs say “not a ZIP file”, even if every file inside is intact.' }, () => {
       f.field(4, 'End marker', undefined, mark('5 and 6', 'With 5 and 6 behind them, they mark the end, where every program begins.', 'The program could not find the way in and would call the file broken.'));
       f.u16le('Number of this disk', { kind: 'pointer', value: v => `number ${v}`, is: 'Another leftover from ZIPs on several floppy disks.', change: 'Some programs would ask for the missing disks.' });
@@ -206,7 +218,7 @@
       f.u16le('Number of entries on this disk', { kind: 'size', value: num, is: 'How many files are listed on this disk.', change: 'Strict programs compare it with the total and complain.' });
       f.u16le('Total number of entries', { kind: 'size', value: v => (v === 65535 ? 'too many for 2 bytes, see the ZIP64 record' : num(v)), is: 'How many files and folders the ZIP contains. Two bytes end at 65,535, one of the reasons for the later ZIP64 extension.', change: 'Files past this count would be ignored, or the program would complain.' });
       f.u32le('Directory size', { kind: 'size', value: v => plural(v, 'byte'), is: 'How long the table of contents is.', change: 'The program would read too little or too much of it.' });
-      f.u32le('Where the directory starts', { kind: 'pointer', value: v => `byte ${num(v)}`, is: 'The first jump every ZIP program makes: from here back to the table of contents.', change: 'The program would land in the wrong place and see garbage instead of file names.', problem: v => (v === 0xffffffff || [CENTRAL, END].includes(f.peek('u32le', v)) ? undefined : 'The directory is not at that place.') });
+      f.u32le('Where the directory starts', { kind: 'pointer', value: v => `byte ${num(v)}`, is: 'The first jump every ZIP program makes: from here back to the table of contents.', change: 'The program would land in the wrong place and see garbage instead of file names.', problem: v => (v === 0xffffffff || [CENTRAL, END].includes(f.peek('u32le', v + zip.shift)) ? undefined : 'The directory is not at that place.') });
       const n = f.u16le('ZIP comment length', { kind: 'size', value: v => (v ? plural(v, 'byte') : '0, there is no comment'), is: 'How long the comment for the whole ZIP is.', change: 'Strict programs would say that bytes are missing or left over.' });
       if (n) f.text(n, 'ZIP comment', { is: 'A note for the whole ZIP. Because its length varies, programs have to search backwards for the end marker.', change: 'Only the note changes.' });
     });
@@ -218,16 +230,18 @@
     parse(f) {
       const zip = index(f), list = [];
       while (f.left) {
-        const m = f.peek('u32le');
-        if (m === LOCAL && (zip.found.has(f.pos) || !zip.complete)) localFile(f, zip);
+        // With a complete directory, a mark only counts where the directory says so. Anything else is a leftover.
+        const place = !zip.complete ? 'any' : zip.found.has(f.pos) ? 'file' : f.pos >= zip.directory ? 'directory' : 'leftover';
+        const m = place === 'leftover' || (zip.complete && f.peek('u32le') === END && f.pos !== zip.end) ? 0 : f.peek('u32le');
+        if (m === LOCAL && place !== 'directory') localFile(f, zip);
         else if (m === CENTRAL) entry(f, list, zip.entries[list.length]);
-        else if (m === END) { theEnd(f); break; }
+        else if (m === END) { theEnd(f, zip); break; }
         else if (m === END64 || m === LOCATOR64) {
           const n = m === LOCATOR64 ? 20 : 12 + f.peek('u32le', f.pos + 4);
           f.data(n, m === END64 ? 'ZIP64 record' : 'ZIP64 signpost', { kind: 'pointer', is: 'A later addition for ZIPs larger than 4 GB or with more than 65,535 files. It repeats the numbers from the end of the ZIP with more room for each.', change: 'Large ZIPs could no longer be opened.' });
         } else {
           const stops = [...zip.found.keys(), zip.directory, zip.end].filter(x => x > f.pos);
-          f.data(stops.reduce((a, b) => Math.min(a, b), f.size) - f.pos, 'Unlisted bytes', { kind: 'filler', is: `Nothing in the ZIP refers to these bytes. ${zip.complete ? 'All listed files are in place, so nothing is missing. This may be a deleted file, a signature or padding.' : 'They may be leftovers of a deleted file, or the marker that should be here is damaged.'}`, change: 'Programs that follow the directory would never notice.', problem: zip.complete ? undefined : 'A file marker was expected here, but these bytes are something else.' });
+          f.data(stops.reduce((a, b) => Math.min(a, b), f.size) - f.pos, 'Unlisted bytes', { kind: 'filler', is: `Nothing in the ZIP refers to these bytes. ${zip.complete ? 'All listed files are in place, so nothing is missing. This may be a deleted file, an older directory, a signature or padding.' : 'They may be leftovers of a deleted file, or the marker that should be here is damaged.'}`, change: 'Programs that follow the directory would never notice.', problem: zip.complete ? undefined : 'A file marker was expected here, but these bytes are something else.' });
         }
       }
       if (zip.end === undefined) f.problem('The directory at the end of the ZIP is missing, so most programs will refuse to open it. The files in front of the cut are still there.');
