@@ -35,7 +35,8 @@
 
   // ---- small helpers that formats share ----
 
-  const num = n => n.toLocaleString('en-US');
+  const FORMAT = new Intl.NumberFormat('en-US'); // one shared formatter: toLocaleString is ten times slower
+  const num = n => FORMAT.format(n);
   const plural = (n, one, many = one + 's') => `${num(n)} ${n === 1 ? one : many}`;
   const hex = (n, width = 2) => n.toString(16).toUpperCase().padStart(width, '0');
   const quote = (s, max = 60) => `“${s.length > max ? s.slice(0, max) + '…' : s}”`;

@@ -20,7 +20,7 @@
     sound.coding = f.u16le('Coding', { value: v => `${v}, ${CODINGS[v] || 'one Bytetour does not know'}`, is: 'How the sound was turned into numbers. Almost every WAV says 1: no compression, just measurements.', change: 'The numbers would be decoded with the wrong recipe. The result is usually loud noise, so turn the volume down first.' });
     sound.channels = f.u16le('Number of channels', { kind: 'size', value: v => `${v}${{ 1: ', mono', 2: ', stereo' }[v] || ''}`, is: 'How many recordings run side by side. For stereo, left and right take turns: one sample left, one right, one left.', change: 'Set mono to 2 and every other sample goes to the other ear. The sound plays twice as fast and an octave higher.', problem: v => (v ? undefined : 'There has to be at least one channel.') });
     sound.rate = f.u32le('Sample rate', { value: v => `${num(v)} per second`, is: 'How many times per second the microphone was measured. It must be more than twice the highest pitch you want to keep, and people hear up to about 20,000 vibrations per second. That is where the 44,100 of the CD comes from.', change: 'Double it and the recording plays in half the time with chipmunk voices. Not one sample has changed, only the speed at which they are used.', problem: v => (v ? undefined : 'At 0 samples per second, the sound would never play.') });
-    const perSecond = f.u32le('Number of bytes per second', { kind: 'size', value: num, is: 'How fast the file must be read to keep up with the sound. It can be worked out from the other numbers; it is here to spare an early-90s computer the multiplication.', change: 'Many players ignore it. Others use it to show the length and would show a wrong one.' });
+    const perSecond = f.u32le('Number of bytes per second', { kind: 'size', value: num, is: 'How fast the file must be read to keep up with the sound. It can be worked out from the other numbers; having it ready spares the player a multiplication.', change: 'Many players ignore it. Others use it to show the length and would show a wrong one.' });
     sound.frame = f.u16le('Size of one moment', { kind: 'size', value: v => plural(v, 'byte'), is: 'The size of one sample from every channel together. A player that jumps into the middle must land on a multiple of this.', change: 'A player could start in the middle of a number, and mix up its halves.' });
     sound.bits = f.u16le('Number of bits per sample', {
       value: v => `${v}${v > 0 && v <= 32 ? `, so ${num(2 ** v)} possible positions` : ''}`, is: 'How precisely each measurement is stored. 8 bits give a faint hiss, as on early computers. 16 bits are what a CD uses. 24 bits leave room for editing.',
@@ -92,6 +92,7 @@
       });
       if (id === 'data' && (length === 0xffffffff || length === 0)) length = f.left;
       if (!length) return;
+      if (id === 'data') sound.found = true;
       if (id === 'data') samples(f, length, sound);
       else if (id === 'fmt ' || id === 'LIST') {
         f.fence(length, () => {
@@ -108,13 +109,15 @@
     match: f => f.peekText(4, 0) === 'RIFF' && f.peekText(4, 8) === 'WAVE',
     parse(f) {
       const sound = {};
-      f.text(4, 'Container name', { kind: 'signature', is: 'RIFF is a general box for labeled parts, from 1991. WAV sounds, AVI videos and WebP pictures all live in the same kind of box.', change: 'Players would not recognize the file.' });
-      f.u32le('Size of the rest', {
+      f.text(4, 'Container name', { kind: 'signature', is: 'RIFF is a general box for labeled parts, introduced by Microsoft and IBM in 1991. WAV sounds, AVI videos and WebP pictures all live in the same kind of box.', change: 'Players would not recognize the file.' });
+      const end = 8 + f.u32le('Size of the rest', {
         kind: 'size', value: v => plural(v, 'byte'), is: 'How much follows after this number. It is always 8 less than the size of the file, because the first 8 bytes do not count themselves.', change: 'Many players shrug and play on. Strict ones say the file is damaged.',
-        problem: v => (v + 8 > f.size ? `This promises ${plural(v + 8 - f.size, 'byte')} more than the file has. It was cut off, or the recorder never came back to fill in the real size.` : v + 8 + (v % 2) < f.size ? 'The file is longer than this number says.' : undefined),
+        problem: v => (v + 8 > f.size + 1 ? `This promises ${plural(v + 8 - f.size, 'byte')} more than the file has. It was cut off, or the recorder never came back to fill in the real size.` : undefined),
       });
       f.text(4, 'Contents type', { kind: 'signature', is: 'What is in the box. WAVE means sound.', change: 'The box would be opened, and then nobody would know what to do with it.' });
-      while (f.left >= 1) chunk(f, sound);
+      // Past the stated end, go on only while the sound is still missing (some recorders leave the size empty).
+      while (f.left && !(sound.found && f.pos >= end)) chunk(f, sound);
+      if (f.left) f.data(f.left, 'Bytes after the end', { kind: 'filler', is: 'The box ended here, going by the size at the start, but the file goes on. Players ignore this part.', change: 'You would hear no difference.' });
     },
     tour: [
       ['Container name', 'A box with labels', 'RIFF does not mean sound. It is a box whose parts each have a name and a length. A player walks from label to label until it finds what it needs.'],

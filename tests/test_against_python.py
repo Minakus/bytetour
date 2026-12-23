@@ -85,6 +85,51 @@ class AgainstPython(unittest.TestCase):
             z.writestr("empty.txt", "")
         self.check_zip(bytes(pipe.data))
 
+    def zip64(self, method, streamed=False):
+        """What numpy.savez writes: every size in front of a file says “see the ZIP64 details”."""
+        class Pipe(io.RawIOBase):
+            data = b""
+
+            def writable(self):
+                return True
+
+            def write(self, b):
+                self.data += bytes(b)
+                return len(b)
+        target = Pipe() if streamed else io.BytesIO()
+        with zipfile.ZipFile(target, "w", method) as z:
+            for name, text in (("a.npy", b"first " * 40), ("b.npy", b"second"), ("empty.npy", b""), ("c.npy", bytes(range(256)) * 3)):
+                with z.open(name, "w", force_zip64=True) as entry:
+                    entry.write(text)
+        return target.data if streamed else target.getvalue()
+
+    def test_zip64_details_in_front_of_each_file(self):
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for streamed in (False, True):
+                with self.subTest(method=method, streamed=streamed):
+                    data = self.zip64(method, streamed)
+                    self.check_zip(data)
+                    result = explain(data)
+                    names = [f["name"] for f in result["fields"] if f["name"].startswith("File: ")]
+                    self.assertEqual(names, ["File: a.npy", "File: b.npy", "File: empty.npy", "File: c.npy"])
+                    self.assertFalse([f for f in result["fields"] if f["name"] == "Unlisted bytes"])
+
+    def test_zip64_damage_is_still_noticed(self):
+        data = bytearray(self.zip64(zipfile.ZIP_STORED))
+        data[data.index(b"second")] ^= 1
+        self.assertIn("The checksum does not match", " ".join(explain(bytes(data))["problems"]))
+
+    def test_zip_with_a_gap_or_a_tail(self):
+        """Allowed, and zipfile reads both. Not a reason to call the file damaged."""
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as z:
+            z.writestr("a.txt", "one")
+            z.fp.write(b"\0" * 50)
+            z.start_dir = z.fp.tell()
+            z.writestr("b.txt", "two")
+        self.check_zip(buffer.getvalue())
+        self.assertEqual(explain(sample("recipes.zip") + b"tail")["problems"], [])
+
     def test_zip_empty(self):
         buffer = io.BytesIO()
         zipfile.ZipFile(buffer, "w").close()
@@ -171,6 +216,113 @@ class AgainstPython(unittest.TestCase):
         self.assertEqual(sum(f["name"].startswith("Index entry") for f in result["fields"]), 1000)
         self.assertEqual(len(raws(result, "Value of name")), 2 + 1000 + 1000)  # list of tables, table, index
         self.assertEqual(sum(raws(result, "Value of age")), sum(range(2, 1002)))
+
+    def database(self, script, rows=(), page_size=1024):
+        """Run a script, check it with SQLite, and return what Bytetour says plus the true row counts."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "t.db"
+            db = sqlite3.connect(path, isolation_level=None)
+            db.execute(f"PRAGMA page_size = {page_size}")
+            db.executescript(script)
+            for sql, values in rows:
+                db.executemany(sql, values)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+            counts = {t: db.execute('SELECT count(*) FROM "%s"' % t.replace('"', '""')).fetchone()[0] for t in tables}
+            db.close()
+            result = explain(path.read_bytes())
+        self.assertEqual(result["problems"], [])
+        for table in result["facts"]["list"]:
+            if "rows" in table:
+                self.assertEqual(table["rows"], counts[table["name"]], table["name"])
+        return result, counts
+
+    def test_sqlite_without_rowid(self):
+        for n in (1, 500, 6000):
+            with self.subTest(rows=n):
+                result, _ = self.database("CREATE TABLE nr (k TEXT PRIMARY KEY, v INT) WITHOUT ROWID",
+                                          [("INSERT INTO nr VALUES (?, ?)", [(f"key {i}", i + 2) for i in range(n)])])
+                self.assertEqual(result["facts"]["list"], [{"name": "nr", "rows": n}])
+                self.assertEqual(sum(raws(result, "Value of v")), sum(range(2, n + 2)))
+                self.assertEqual(sorted(raws(result, "Value of k")), sorted(f"key {i}" for i in range(n)))
+
+    # definition, then the row, then the names the values must carry
+    DEFINITIONS = [
+        ("(a TEXT, b TEXT, c TEXT, PRIMARY KEY (c)) WITHOUT ROWID", "abc"),
+        ("(a TEXT, b TEXT, c TEXT, PRIMARY KEY (c DESC, b)) STRICT, WITHOUT ROWID", "abc"),
+        ("(a TEXT, b TEXT, c TEXT, primary key(C , [a])) without -- why not\n rowid", "abc"),
+        ("(a TEXT, b TEXT, c TEXT PRIMARY KEY) /* ( */ WITHOUT ROWID", "abc"),
+        ("(a TEXT, b TEXT, c TEXT CHECK (length(c) > 0), UNIQUE (b) PRIMARY KEY (c, b)) WITHOUT ROWID", "abc"),
+        ("(\n a text, -- first, second\n b text, -- it's (odd\n c text\n)", "abc"),
+        ("(a, /* first, second, there */ b /* ) */, c)", "abc"),
+        ("(a text, b text default 'p,q', c text)", "abc"),
+        ("(a text, b text default 'it''s -- fine', c text default (')'))", "abc"),
+        ("(a decimal(10,2), b varchar ( 3 ), c)", "abc"),
+        ("(a text not null, b text, c text, constraint \"x, y\" unique (a, b), check (a <> ','))", "abc"),
+        ("(a text, b text, c text references other(x) on delete cascade, foreign key (a) references other(y))", "abc"),
+        ("(\"first name\" text, [last, name] text, `odd``one` text)", ["first name", "last, name", "odd`one"]),
+        ("('quoted' text, \"primary\" text, \"a \"\"b\"\"\" text)", ["quoted", "primary", 'a "b"']),
+        ("(größe text, 名前 text, c$1 text)", ["größe", "名前", "c$1"]),
+    ]
+
+    def test_sqlite_column_names(self):
+        for definition, names in self.DEFINITIONS:
+            with self.subTest(definition=definition):
+                result, _ = self.database(f"CREATE TABLE t {definition}", [("INSERT INTO t VALUES (?, ?, ?)", [("AAA", "BBB", "CCC")])])
+                page = [f for f in result["fields"] if f["start"] >= 1024 and f["end"] - f["start"] == 3 and f["name"].startswith("Value of ")]
+                table = {f["name"][9:]: f["raw"] for f in page}
+                for name, value in zip(names, ("AAA", "BBB", "CCC")):
+                    self.assertEqual(table.get(name), value, table)
+
+    def test_sqlite_generated_and_added_columns(self):
+        result, _ = self.database("CREATE TABLE g (a INT, b INT GENERATED ALWAYS AS (a * 2) VIRTUAL, c TEXT, d AS (a + 1) STORED, e TEXT);"
+                                  "INSERT INTO g (a, c, e) VALUES (300, 'cc', 'ee'); ALTER TABLE g ADD COLUMN f TEXT DEFAULT 'x,y'; INSERT INTO g (a, c, f) VALUES (400, 'c2', 'ff')")
+        self.assertEqual(sorted(raws(result, "Value of a")), [300, 400])
+        self.assertEqual(raws(result, "Value of b"), [])
+        self.assertEqual(sorted(raws(result, "Value of c")), ["c2", "cc"])
+        self.assertEqual(sorted(raws(result, "Value of d")), [301, 401])
+        self.assertEqual((raws(result, "Value of e"), raws(result, "Value of f")), (["ee"], ["ff"]))
+
+    def test_sqlite_indexes(self):
+        result, _ = self.database(
+            "CREATE TABLE t (a TEXT, b TEXT, c TEXT, PRIMARY KEY (c)) WITHOUT ROWID; CREATE INDEX i ON t (b COLLATE NOCASE DESC, lower(a)) WHERE b <> '(';"
+            "INSERT INTO t VALUES ('AAA', 'BBB', 'CCC'); CREATE TABLE u (x TEXT UNIQUE, y TEXT UNIQUE); INSERT INTO u VALUES ('XXX', 'YYY')")
+        for name, value in (("a", "AAA"), ("b", "BBB"), ("c", "CCC"), ("x", "XXX"), ("y", "YYY")):
+            self.assertEqual(set(raws(result, f"Value of {name}")) - {value}, set(), name)
+        self.assertIn("BBB", raws(result, "Value of b"))
+
+    def test_sqlite_virtual_tables_have_no_row_count_of_their_own(self):
+        try:
+            result, _ = self.database("CREATE VIRTUAL TABLE notes USING fts5 (title, body); INSERT INTO notes VALUES ('one', 'some words here')")
+        except sqlite3.OperationalError:
+            self.skipTest("this SQLite has no FTS5")
+        self.assertNotIn("rows", [t for t in result["facts"]["list"] if t["name"] == "notes"][0])
+
+    def test_sqlite_auto_vacuum(self):
+        for size in (512, 1024):
+            with self.subTest(page_size=size):
+                result, _ = self.database("PRAGMA auto_vacuum = FULL; CREATE TABLE t (a, b)", [("INSERT INTO t VALUES (?, ?)", [(i, "short") for i in range(9000)])], size)
+                pages = [f for f in result["fields"] if f["name"].startswith("Page ") and f["depth"] == 1]
+                per = size // 5 + 1
+                maps = [i + 1 for i, f in enumerate(pages) if "bookkeeping" in f["name"]]
+                self.assertEqual(maps, list(range(2, len(pages) + 1, per)))
+                self.assertFalse([f for f in result["fields"] if f["name"] == "Rest of a long value"])
+
+    def test_sqlite_long_values_are_followed(self):
+        for sql in ("CREATE TABLE t (k INTEGER PRIMARY KEY, words TEXT)", "CREATE TABLE t (k TEXT PRIMARY KEY, words TEXT) WITHOUT ROWID", "PRAGMA auto_vacuum = FULL; CREATE TABLE t (k INTEGER PRIMARY KEY, words TEXT); CREATE INDEX i ON t (words)"):
+            with self.subTest(sql=sql):
+                result, _ = self.database(sql, [("INSERT INTO t VALUES (?, ?)", [(i, f"{i} " * 3000) for i in range(2, 9)])])
+                self.assertFalse([f["name"] for f in result["fields"] if "unclaimed" in f["name"]])
+                self.assertTrue([f for f in result["fields"] if f["name"] == "Rest of a long value"])
+
+    def test_sqlite_stale_page_count(self):
+        """Old SQLite versions left the page count alone. Then it means nothing, and SQLite ignores it."""
+        data = bytearray(sample("birds.db"))
+        data[28:32], data[92:96] = struct.pack(">I", 99), struct.pack(">I", 1)
+        self.assertEqual(explain(bytes(data))["problems"], [])
+
+    def test_gif_with_a_tail(self):
+        self.assertEqual(explain(sample("bounce.gif") + b"\0\0")["problems"], [])
 
     def test_gif_with_pillow(self):
         try:

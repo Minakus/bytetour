@@ -43,7 +43,7 @@
     }, () => {
       const part = (n, name, value, is, change) => f.field(n, name, undefined, { kind: 'signature', value, is, change });
       part(1, 'Not-text marker', '137, a value no plain English text contains',
-        'It stops programs from mistaking the picture for a text file. It also catches old mail systems that threw away the top bit of every byte: 137 would arrive as 9.',
+        'It stops programs from mistaking the picture for a text file. It also catches connections that throw away the top bit of every byte: 137 would arrive as 9.',
         'Without it, a text editor could happily open the picture, “fix” it and ruin it.');
       part(3, 'Format name', '“PNG”', 'The name of the format, readable by anyone who opens the file in a text editor.',
         'With other letters here, image viewers would answer “unknown file type”, even though every pixel is still in place.');
@@ -96,7 +96,7 @@
     info.channels = color ? color[1] : 0;
     f.u8('Compression method', {
       value: v => (v ? `${v}, which does not exist` : '0, the only one there is'),
-      is: 'How the pixels are squeezed. The designers left room for better methods. In decades, none was added, because old programs could not have opened the new files.',
+      is: 'How the pixels are squeezed. The designers left room for better methods. None has been added to the standard so far.',
       change: 'Any other number means “a method you do not know”, so programs give up politely instead of guessing.',
       problem: v => (v ? 'Only compression method 0 has ever been defined.' : undefined),
     });
@@ -108,7 +108,7 @@
     });
     info.interlaced = f.u8('Interlacing', {
       value: v => (v === 0 ? 'off, rows are stored top to bottom' : v === 1 ? 'on, the picture arrives in seven passes' : `${v}, which does not exist`),
-      is: 'When on, a coarse version of the whole picture comes first and sharpens as more arrives. It was made for slow modems, and it makes the file larger.',
+      is: 'When on, a coarse version of the whole picture comes first and sharpens as more arrives. It helps on slow connections, and it usually makes the file larger.',
       change: 'Flip it and the rows would be dealt out in the wrong order, scattering the picture.',
       problem: v => (v > 1 ? 'Interlacing can only be 0 or 1.' : undefined),
     });
@@ -268,7 +268,6 @@
         f.data(f.left, 'Bytes after the end', {
           kind: 'filler', is: 'The picture finished at IEND, but the file goes on. Viewers ignore this part. It may be leftovers from an editor, or something hidden on purpose.',
           change: 'Nothing visible happens. You could delete all of it and the picture would stay the same.',
-          problem: 'There is extra data after the end of the picture.',
         });
       }
     },

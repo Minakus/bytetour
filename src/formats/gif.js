@@ -15,7 +15,7 @@
       return {
         name: `Color ${i}`, swatch: `rgb(${c.join()})`, value: `red ${c[0]}, green ${c[1]}, blue ${c[2]}`,
         is: `Entry ${i} of the palette. GIF pixels never hold a color, only an entry number, which is why a GIF frame can use at most 256 colors.`,
-        change: 'Every pixel that uses this entry is repainted at once. Old games animated water and fire this way, without touching a single pixel.',
+        change: 'Every pixel that uses this entry is repainted at once. A whole region can change color this way without touching a single pixel.',
       };
     });
   }
@@ -46,7 +46,7 @@
     });
     const flags = f.u8('Canvas settings', {
       value: v => (v & 128 ? `a shared palette of ${2 << (v & 7)} colors` : 'no shared palette'),
-      is: 'Four separate answers packed into one byte. In 1987, saving three bytes was worth the trouble.',
+      is: 'Four separate answers packed into one byte. It saves three bytes, and the format is full of such thrift.',
       bits: v => [
         { bits: bin(v >> 7, 1), name: 'Shared palette?', means: v & 128 ? 'yes, it follows shortly' : 'no' },
         { bits: bin((v >> 4) & 7, 3), name: 'Original color depth', means: `${((v >> 4) & 7) + 1} bits per color, ignored today` },
@@ -98,7 +98,7 @@
       if (label === 0xfe) return pieces(f, 'Comment text', 'A note to anyone who looks inside. No viewer shows it.', 'The animation plays exactly the same.', 'text');
       if (label === 0xff && f.peek('u8') === 11) {
         f.u8('Program name length', { kind: 'size', value: '11 bytes', is: 'Always 11: eight letters for the program and three for its version.', change: 'The name would be cut in the wrong place.' });
-        const app = f.text(11, 'Program name', { encoding: 'latin1', kind: 'signature', is: 'Whose extension this is. The famous one is NETSCAPE2.0: in 1995 the Netscape browser invented looping, and every browser since has copied it under that name.', change: 'If it no longer says NETSCAPE2.0, browsers skip it and the animation plays only once.' });
+        const app = f.text(11, 'Program name', { encoding: 'latin1', kind: 'signature', is: 'Whose extension this is. The famous one is NETSCAPE2.0: in 1995, version 2.0 of the Netscape browser made animations loop, and browsers still look for that name.', change: 'If it no longer says NETSCAPE2.0, browsers skip it and the animation plays only once.' });
         if (app === 'NETSCAPE2.0' && f.peek('u8') === 3) {
           f.u8('Loop settings length', { kind: 'size', value: '3 bytes', is: 'The size of the loop instruction that follows.', change: 'The loop count would be misread.' });
           f.u8('Loop instruction', { value: '1, “repeat”', is: 'Tells the browser that the next number is a loop count.', change: 'The loop count would be ignored.' });
@@ -145,7 +145,7 @@
     match: f => /^GIF8[79]a$/.test(f.peekText(6, 0)),
     parse(f) {
       f.text(3, 'GIF signature', { kind: 'signature', is: 'The three letters every GIF starts with. They stand for Graphics Interchange Format.', change: 'No program would recognize the file.' });
-      f.text(3, 'Version', { kind: 'signature', value: v => `${v}, from 19${v.slice(0, 2)}`, is: 'There are only two versions. 87a was the first; 89a added transparency, timing and comments, and with them animation.', change: 'Most programs read both the same way, so changing 89a to 87a usually does no harm. Anything else is refused.' });
+      f.text(3, 'Version', { kind: 'signature', value: v => `${v}, from 19${v.slice(0, 2)}`, is: 'There are only two versions. 87a could already hold several pictures; 89a added transparency, comments and the time each picture stays, which made real animation possible.', change: 'Most programs read both the same way, so changing 89a to 87a usually does no harm. Anything else is refused.' });
       f.group('Canvas', { kind: 'setting', value: 'size and palette', is: 'The stage: how large it is and which colors all frames may use.', change: 'Mistakes here affect every frame.' }, () => screen(f));
       let frames = 0;
       while (f.left) {
@@ -156,18 +156,20 @@
       }
       const s = f.facts.summary;
       f.facts.summary = `${s.slice(0, -1)}, with ${plural(frames, 'frame')}.`;
-      if (f.peek('u8') === 0x3b) f.u8('End mark', { kind: 'signature', value: '“;”', is: 'A semicolon closes the file. Everything a GIF has to say comes before it.', change: 'Most viewers would play the animation anyway. Strict ones would call it unfinished.' });
+      const ended = f.peek('u8') === 0x3b;
+      if (ended) f.u8('End mark', { kind: 'signature', value: '“;”', is: 'A semicolon closes the file. Everything a GIF has to say comes before it.', change: 'Most viewers would play the animation anyway. Strict ones would call it unfinished.' });
       else if (!f.left) f.problem('The closing semicolon is missing. The file was probably cut off right after a complete part.');
-      if (f.left) f.data(f.left, 'Unexpected bytes', { kind: 'filler', is: 'A frame, an extension or the end should be here, but this is none of them.', change: 'Programs have already stopped reading.', problem: 'These bytes do not fit the pattern. Either they were added after the end, or a wrong length earlier led us astray.' });
+      if (f.left && ended) f.data(f.left, 'Bytes after the end', { kind: 'filler', is: 'The animation finished at the semicolon, but the file goes on. Programs ignore this part.', change: 'Nothing visible happens.' });
+      else if (f.left) f.data(f.left, 'Unexpected bytes', { kind: 'filler', is: 'A frame, an extension or the end should be here, but this is none of them.', change: 'Programs have already stopped reading.', problem: 'These bytes do not fit the pattern. A wrong length earlier probably led us astray.' });
     },
     tour: [
-      ['Version', 'A format with two birthdays', 'The version is written as plain text. The second one, 89a, is the one that taught GIFs to move.'],
+      ['Version', 'A format with two birthdays', 'The version is written as plain text. The second one, 89a, added the timing that animations need.'],
       ['Canvas width', 'Small part first', 'PNG stores numbers with the big part first, GIF with the small part first. Neither is better, but a program that mixes them up gets absurd sizes. Look at how the bytes add up.'],
       ['Canvas settings', 'Four answers in one byte', 'Below, the byte is split into its bits. The last three hold the palette size as a power of two, which is why palettes have 2, 4, 8 … 256 colors and nothing between.'],
       ['Shared palette', 'The paint box', 'Point at the colors one by one. Everything you see in the animation is mixed from these entries and no others.'],
-      ['Loop count', 'Zero means forever', 'Two bytes, both zero, and the animation never stops. Netscape added this in 1995, outside the standard.'],
+      ['Loop count', 'Zero means forever', 'Two bytes, both zero, and the animation never stops. Netscape 2.0 added this in 1995. It is not part of the GIF standard.'],
       ['Frame time', 'A clock in hundredths', 'Each frame says how long it stays. Flip a bit in the first byte and watch one frame hesitate.'],
-      ['Squeezed pixels', 'A dictionary that writes itself', 'The packer and the unpacker build the same dictionary at the same time, so it never has to be stored. The method, LZW, was patented, and that dispute is the reason PNG exists.'],
+      ['Squeezed pixels', 'A dictionary that writes itself', 'The packer and the unpacker build the same dictionary at the same time, so it never has to be stored. The method, LZW, was patented, and the dispute over fees at the end of 1994 led to the making of PNG.'],
     ],
   });
 })();

@@ -76,7 +76,7 @@
     if (kind && kind.startsWith('image/')) return { image: await picture(box, url) };
     if (file.facts.wave && file.facts.wave.count) return { point: wave(box, file, url, onPick) };
     if (file.facts.list) {
-      box.replaceChildren(h('ul', { className: 'files' }, file.facts.list.slice(0, 8).map(x => h('li', {}, h('span', {}, x.name), h('span', {}, x.rows === undefined ? size(x.size) : plural(x.rows, 'row')))),
+      box.replaceChildren(h('ul', { className: 'files' }, file.facts.list.slice(0, 8).map(x => h('li', {}, h('span', {}, x.name), h('span', {}, x.note || (x.rows === undefined ? size(x.size) : plural(x.rows, 'row'))))),
         file.facts.list.length > 8 ? h('li', {}, `and ${num(file.facts.list.length - 8)} more`) : ''));
     }
     return {};

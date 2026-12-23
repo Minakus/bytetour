@@ -54,7 +54,8 @@ node tools/dump.js samples/ridges.png
 - The whole file is read into memory. It is tested with files up to 25 MB.
 - ZIP: encrypted entries and methods other than "stored" and "deflate" are shown but not checked. Old names with accents, written without the Unicode switch, can look wrong.
 - WAV: only uncompressed sound is taken apart into samples.
-- SQLite: a separate `-wal` file is not read, so very recent changes can be missing.
+- SQLite: a separate `-wal` file is not read, so very recent changes can be missing, also from the row counts. Column names come from the `CREATE` statement stored in the file. When Bytetour cannot match a statement to the stored values, it says "item 1", "item 2" instead of guessing, and it shows no row count for virtual tables.
+- "No problems" means that nothing contradicts itself in the parts Bytetour checks. It is not a guarantee that the file is healthy, and extra bytes after the end of a file are shown, but not called a problem.
 - It needs a browser from 2024 or later. It has been checked in Chromium only, so reports from Firefox and Safari are welcome.
 
 ## Similar tools
@@ -76,7 +77,7 @@ node --test "tests/*.test.js"
 python -m unittest discover tests
 ```
 
-The first checks known values, cuts and damages every sample in thousands of ways, and makes sure no explanation is missing or falls back into jargon. The second compares the results with Python's own `zlib`, `zipfile`, `wave` and `sqlite3`.
+The first checks known values, cuts and damages every sample in thousands of ways, and makes sure no explanation is missing or falls back into jargon. The second compares the results with Python's own `zlib`, `zipfile`, `wave` and `sqlite3`, including ZIP64 files, tables without row numbers and self-shrinking databases.
 
 ## License
 

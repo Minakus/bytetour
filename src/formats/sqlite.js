@@ -51,34 +51,47 @@
     if (!PAGE_TYPES[type] || n < 1) return;
     const inner = type < 8, u16 = o => db.bytes[o] * 256 + db.bytes[o + 1], cells = [];
     const list = at + (inner ? 12 : 8), count = u16(at + 3);
+    if (list > db.bytes.length) return;
     for (let i = 0; i < count && list + 2 * i + 2 <= db.bytes.length; i++) cells.push(pageStart(db, n) + u16(list + 2 * i));
     return { at, type, inner, cells, list, count };
   }
 
-  // Walk a tree of pages once, to learn which page belongs to which table.
-  function walk(db, n, owner, onRow) {
-    if (db.owners.has(n)) return;
-    const page = pageInfo(db, n);
-    if (!page) return;
-    db.owners.set(n, owner);
-    const u32 = o => db.bytes[o] * 2 ** 24 + db.bytes[o + 1] * 65536 + db.bytes[o + 2] * 256 + db.bytes[o + 3];
-    if (page.inner) {
-      page.cells.forEach(c => walk(db, u32(c), owner, onRow));
-      walk(db, u32(page.at + 8), owner, onRow);
-    } else if (onRow) page.cells.forEach(onRow);
-    if (page.type === 13) db.rows.set(owner, (db.rows.get(owner) || 0) + page.count);
+  const u32 = (db, o) => db.bytes[o] * 2 ** 24 + db.bytes[o + 1] * 65536 + db.bytes[o + 2] * 256 + db.bytes[o + 3];
+
+  // A cell's size, how much of it is on this page, and where its overflow chain starts.
+  function measure(db, page, at) {
+    let p = at + (page.inner ? 4 : 0);
+    const [payload, k] = varint(db.bytes, p); p += k;
+    if (page.type === 13) p += varint(db.bytes, p)[1];
+    const local = localSize(db, payload, page.type === 13);
+    return { payload, local, overflow: local < payload ? u32(db, p + local) : 0 };
   }
 
-  // Column names, taken from the CREATE statement stored in the database itself.
-  function columnsOf(sql) {
-    const inside = /\(([\s\S]*)\)/.exec(sql || '');
-    if (!inside) return [];
-    return inside[1].split(/,(?![^(]*\))/).map(c => c.trim()).filter(c => !/^(constraint|primary|unique|check|foreign)\b/i.test(c))
-      .map(c => ({ name: (/^["'`[]?([^"'`\]\s]+)/.exec(c) || [])[1] || '?', rowid: /^\S+\s+integer\s+primary\s+key/i.test(c) }));
+  // Walk a tree of pages once, to learn which page belongs to which table, and count the rows.
+  // Returns the count, or undefined when a part of the tree is missing.
+  function walk(db, n, owner, onRow, depth = 0) {
+    const page = db.owners.has(n) || depth > 40 ? undefined : pageInfo(db, n);
+    if (!page || page.cells.length < page.count) return;
+    db.owners.set(n, owner);
+    const isTable = page.type === 5 || page.type === 13;
+    let rows = page.type === 5 ? 0 : page.count;
+    if (page.type !== 5) {
+      for (const c of page.cells) {
+        for (let o = measure(db, page, c).overflow; o && !db.overflow.has(o) && pageStart(db, o) < db.bytes.length; o = u32(db, pageStart(db, o))) db.overflow.set(o, owner);
+        if (onRow && isTable) onRow(c);
+      }
+    }
+    if (page.inner) {
+      for (const child of [...page.cells.map(c => u32(db, c)), u32(db, page.at + 8)]) {
+        const more = walk(db, child, owner, onRow, depth + 1);
+        rows = more === undefined || rows === undefined ? undefined : rows + more;
+      }
+    }
+    return rows;
   }
 
   function readSchema(db) {
-    const master = { name: 'list of tables', columns: ['type', 'name', 'tbl_name', 'rootpage', 'sql'].map(name => ({ name })) };
+    const master = { name: 'list of tables', columns: ['type', 'name', 'tbl_name', 'rootpage', 'sql'] };
     const items = [];
     walk(db, 1, master, at => {
       let [, n] = varint(db.bytes, at); at += n;
@@ -88,9 +101,22 @@
       for (let p = at + first; p < at + headerSize && codes.length < 5;) { const [c, k] = varint(db.bytes, p); codes.push(c); p += k; }
       let p = at + headerSize;
       const [type, name, table, root, sql] = codes.map(c => { const v = readValue(db, p, c); p += serial(c)[1]; return v; });
-      if (typeof name === 'string') items.push({ type, name, table, root, columns: columnsOf(sql) });
+      if (typeof name === 'string') items.push({ type, name, table, root, sql });
     });
-    items.forEach(x => { if (x.root) walk(db, x.root, x); });
+    for (const x of items.filter(x => x.type === 'table')) {
+      Object.assign(x, bytetour.sql.table(x.sql));
+      x.columns = x.stored;
+      // An index page where a table is expected, or the other way round, means the statement was misread.
+      const page = x.root && pageInfo(db, x.root);
+      if (page && x.withoutRowid !== (page.type === 2 || page.type === 10)) x.columns = undefined;
+      if (x.root) x.rows = walk(db, x.root, x);
+    }
+    for (const x of items.filter(x => x.type === 'index')) {
+      const table = items.find(t => t.type === 'table' && t.name === x.table);
+      x.columns = bytetour.sql.index(x.sql, table);
+      x.endsWithRow = !!table && table.withoutRowid === false;
+      if (x.root) walk(db, x.root, x);
+    }
     return items;
   }
 
@@ -106,8 +132,9 @@
     w('u8', 'Smallest share of an index page', { value: v => `${v} of 255`, is: 'How much of an entry stays on the page when the rest has to move out.', change: 'It has to be 32.' });
     w('u8', 'Smallest share of a row page', { value: v => `${v} of 255`, is: 'The same for rows of a table.', change: 'It has to be 32.' });
     w('u32be', 'Change counter', { kind: 'size', value: v => plural(v, 'change'), is: 'Goes up by one with every saved change. Another program that has the database open looks here to see whether what it remembers is out of date.', change: 'Another program might go on working with old data in its memory.' });
-    db.stated = w('u32be', 'Number of pages', { kind: 'size', value: v => plural(v, 'page'), is: 'How many pages the database has. Multiply by the page size and you get the size of the file.', change: 'SQLite would notice that it does not fit the file.', problem: v => (v && db.page && v * db.page > f.size ? `${num(v)} pages of ${num(db.page)} bytes need ${num(v * db.page)} bytes, but the file has only ${num(f.size)}. ${plural(v * db.page - f.size, 'byte')} missing.` : undefined) });
-    db.free = w('u32be', 'First free page', { kind: 'pointer', value: v => (v ? `page ${num(v)}` : '0, there is none'), is: 'Deleting does not make the file smaller. Emptied pages join a waiting list, and this is where the list starts.', change: 'New rows could be written over pages that are still in use.' });
+    const trusted = f.peek('u32be', 24) === f.peek('u32be', 92); // the rule SQLite itself uses
+    w('u32be', 'Number of pages', { kind: 'size', value: v => (v && trusted ? plural(v, 'page') : `${num(v)}, out of date`), is: `How many pages the database has. Multiply by the page size and you get the size of the file.${trusted ? '' : ' An old version of SQLite changed this file later and did not know about this number, so it does not count here.'}`, change: 'SQLite would notice that it does not fit the file.', problem: v => (trusted && db.page && v * db.page > f.size ? `${num(v)} pages of ${num(db.page)} bytes need ${num(v * db.page)} bytes, but the file has only ${num(f.size)}. ${plural(v * db.page - f.size, 'byte')} missing.` : undefined) });
+    db.firstFree = w('u32be', 'First free page', { kind: 'pointer', value: v => (v ? `page ${num(v)}` : '0, there is none'), is: 'Deleting does not make the file smaller. Emptied pages join a waiting list, and this is where the list starts.', change: 'New rows could be written over pages that are still in use.' });
     w('u32be', 'Number of free pages', { kind: 'size', value: v => plural(v, 'page'), is: 'How many emptied pages wait to be reused. The VACUUM command gives them back to the disk.', change: 'A check of the database would report a contradiction.' });
     w('u32be', 'Structure counter', { kind: 'size', value: v => plural(v, 'change'), is: 'Goes up when a table is added, changed or removed. It tells programs to look at the list of tables again.', change: 'A program might use a plan made for tables that no longer look like that.' });
     w('u32be', 'Structure format', { value: String, is: 'Which features the list of tables may use. 4 is the current one, since 2006.', change: 'A higher number means “too new”, and SQLite refuses.' });
@@ -117,7 +144,7 @@
     w('u32be', 'Version number of the app', { value: num, is: 'Free for the program that owns the database. Apps use it to remember which version of their tables this is.', change: 'The app might try to upgrade tables that are up to date.' });
     w('u32be', 'Step-by-step shrinking', { value: v => (v ? 'yes' : 'no'), is: 'Whether shrinking happens bit by bit when asked, instead of at once.', change: 'Nothing, unless self-shrinking is on.' });
     w('u32be', 'Owner mark', { kind: 'signature', value: v => (v ? hex(v, 8) : '0, not set'), is: 'A number an app can set to say “this database is mine”. Few do.', change: 'Tools that recognize app files by this number would be misled.' });
-    f.field(20, 'Room for the future', undefined, { kind: 'filler', value: 'twenty zeros', is: 'Kept free in 2004 for ideas that had not come up yet. Twenty years later, still free.', change: 'Today nothing happens. A future version might read a meaning into it.' });
+    f.field(20, 'Room for the future', undefined, { kind: 'filler', value: 'twenty zeros', is: 'Kept free for ideas that have not come up yet. Until then, SQLite wants to see zeros here.', change: 'Today nothing happens. A future version might read a meaning into it.' });
     w('u32be', 'Counter at last write', { kind: 'check', value: num, is: 'A copy of the change counter. If the two are equal, the page count above can be trusted. If not, an older SQLite wrote the file and did not know about the page count.', change: 'SQLite would distrust the page count and measure the file instead.' });
     w('u32be', 'SQLite version', { value: v => `SQLite ${Math.floor(v / 1e6)}.${Math.floor(v / 1000) % 1000}.${v % 1000}`, is: 'The version of SQLite that last changed the file, with the parts of the number glued together: 3.45.1 becomes 3045001.', change: 'Nothing. It is there for people who hunt bugs.' });
   }
@@ -137,7 +164,7 @@
 
   function cell(f, db, page, owner, n) {
     const at = f.pos, isTable = page.type === 13 || page.type === 5, columns = (owner && owner.columns) || [];
-    const isIndex = !isTable;
+    const isIndex = !isTable && owner && owner.type === 'index', what = isIndex ? 'Index entry' : 'Row';
     let p = at + (page.inner ? 4 : 0);
     let [payload, k] = varint(f.bytes, p); p += k;
     const [rowid, k2] = page.type === 13 ? varint(f.bytes, p) : [0, 0]; p += k2;
@@ -149,9 +176,10 @@
     if (whole > f.left || payload < 1) {
       return f.data(Math.min(4, f.left), 'Unreadable row', { is: 'The page says that a row starts here, but the numbers do not fit on the page.', change: 'Unknown.', problem: `This does not look like a row: it claims to be ${num(payload)} bytes long.` });
     }
-    f.group(isIndex ? `Index entry ${n + 1}` : `Row ${num(rowid)}`, {
+    f.group(page.type === 13 ? `Row ${num(rowid)}` : `${what} ${n + 1}`, {
       length: whole, kind: 'data', value: size(whole),
-      is: isIndex ? 'An index is like the one in the back of a book: values in alphabetical order, each with the number of the row it came from.' : 'One row of the table: first how long it is, then its number, then what type each column has, then the values, one right behind the other.',
+      is: isIndex ? 'An index is like the one in the back of a book: values in alphabetical order, each with the number of the row it came from.' : isTable ? 'One row of the table: first how long it is, then its number, then what type each column has, then the values, one right behind the other.'
+        : 'One row of the table. This table was made “without rowid”: its rows have no numbers. They are sorted by the primary key, which is why the key columns are stored first, whatever their place in the definition.',
       change: isIndex ? 'Searches would miss this row, although it is still in the table.' : 'Damage here spoils this row. Its neighbors are not affected.',
     }, () => {
       if (page.inner) f.u32be('Page to go to', { kind: 'pointer', value: v => `page ${num(v)}`, is: 'Everything that sorts before this entry is on that page.', change: 'SQLite would open the wrong page.' });
@@ -159,8 +187,14 @@
       if (page.type === 13) varField(f, 'Row number', { kind: 'pointer', value: num, is: 'Every row has a number of its own, and rows are kept in this order. That is why finding a row by number is so fast.', change: 'The row would answer to a different number, and be filed in the wrong place.' });
       const start = f.pos, localEnd = start + local;
       const headerSize = varField(f, 'Size of the type list', { kind: 'size', value: v => plural(v, 'byte'), is: 'How long the list of column types is, counting this byte. The values start right after it.', change: 'All values in this row would be read from the wrong place.' });
-      const codes = [], nameOf = i => (columns[i] ? columns[i].name : isIndex && i === columns.length && i ? 'row number' : `column ${i + 1}`);
-      while (f.pos < Math.min(start + headerSize, localEnd)) {
+      const codes = [], listEnd = Math.min(start + headerSize, localEnd);
+      let total = 0;
+      for (let p = f.pos; p < listEnd; p += varint(f.bytes, p)[1]) total++;
+      // A row may have fewer values than the table has columns (some were added later). More means the statement
+      // was not understood. Then no value gets a column name.
+      const named = isIndex ? total === columns.length + (owner.endsWithRow ? 1 : 0) : total <= columns.length;
+      const nameOf = i => (isIndex && owner.endsWithRow && i === total - 1 ? 'row number' : named ? columns[i] : `item ${i + 1}`);
+      while (f.pos < listEnd) {
         const i = codes.length;
         codes.push(varField(f, `Type of ${nameOf(i)}`, {
           kind: 'setting', value: v => { const [kind, bytes] = serial(v) || ['unknown', 0]; return `${v}, ${kind}${bytes ? ` in ${plural(bytes, 'byte')}` : ''}`; },
@@ -174,7 +208,7 @@
         if (!bytes || here <= 0) return;
         const value = here === bytes ? readValue(db, f.pos, code) : kind === 'text' ? decode(f.bytes.subarray(f.pos, f.pos + here), db.encoding) : undefined;
         const said = typeof value === 'string' ? quote(value, 80) : typeof value === 'number' ? (kind === 'whole number' ? num(value) : String(value)) : size(bytes);
-        const start = column.startsWith('column ') ? column : `column “${column}”`;
+        const start = /^item \d+$/.test(column) ? column : `column “${column}”`;
         f.field(here, `Value of ${column}`, value, {
           kind: kind === 'text' ? 'text' : column === 'row number' ? 'pointer' : 'data', value: said,
           says: `${here === 1 ? 'This byte is' : `These ${num(here)} bytes are`} ${column === 'row number' ? 'the number of the row to look up' : `the value in ${start}`}: ${said}${here < bytes ? ' … (continues on another page)' : ''}.`,
@@ -200,7 +234,7 @@
         f.u16be('Size of this space', { kind: 'size', value: v => plural(v, 'byte'), is: 'How much room there is for something new.', change: 'SQLite might write a new row over an existing one.' });
         if (n > 4) {
           const left = (decode(f.bytes.subarray(f.pos, f.pos + n - 4), 'latin1').match(/[A-Za-z][A-Za-z ,.'-]{3,}/g) || []).join(' … ');
-          f.data(n - 4, 'What was deleted', { kind: 'filler', value: left ? `you can still read ${quote(left)}` : size(n - 4), says: left ? `This was deleted, but you can still read it: ${quote(left)}.` : undefined, is: 'Deleted is not erased. Investigators recover chat messages and browser history this way. The VACUUM command, or the secure_delete setting, really removes it.', change: 'Nobody would notice. No table refers to these bytes any more.' });
+          f.data(n - 4, 'What was deleted', { kind: 'filler', value: left ? `you can still read ${quote(left)}` : size(n - 4), says: left ? `This was deleted, but you can still read it: ${quote(left)}.` : undefined, is: 'Deleted is not erased. Anyone who opens the file can still find it. The VACUUM command, or the secure_delete setting, really removes it.', change: 'Nobody would notice. No table refers to these bytes any more.' });
         }
       });
       if (next <= at) return;
@@ -229,44 +263,70 @@
     freeBlocks(f, db, free, start, end);
   }
 
-  function otherPage(f, isFree) {
-    if (isFree) return f.data(f.left, 'Free page', { kind: 'filler', is: 'This page was emptied and waits to be used again. Its old contents are often still readable. A few numbers at the start link it to the next free page.', change: 'Usually nothing.' });
-    f.u32be('Next page of this value', { kind: 'pointer', value: v => (v ? `page ${num(v)}` : '0, this is the last one'), is: 'A value too long for one page continues on others. Each names the next.', change: 'The rest of the value would be lost.' });
-    f.data(f.left, 'Rest of a long value', { is: 'The continuation of a value that did not fit in its row. Bytetour believes so because no table claims this page.', change: 'A small part of one value changes, and nobody would be warned.' });
+  // What a page is when it is not part of a table or index. Checked in this order.
+  const MAP = { 1: 'the first page of a table or index', 2: 'a free page', 3: 'the start of a long value', 4: 'a later part of a long value', 5: 'a page inside a table or index' };
+  function role(db, n) {
+    const lock = 2 ** 30 / db.page + 1, step = Math.floor(db.usable / 5) + 1, isMap = k => db.shrinks && k > 1 && (k - 2) % step === 0;
+    if (db.owners.has(n)) return 'tree';
+    if (n === lock) return 'lock';
+    if (isMap(n) || (n === lock + 1 && isMap(lock))) return 'map';
+    return db.free.has(n) ? 'free' : db.overflow.has(n) ? 'overflow' : 'unclaimed';
   }
+  function otherPage(f, db, n, kind) {
+    const rest = (name, is, change) => f.left && f.data(f.left, name, { kind: 'filler', is, change });
+    if (kind === 'free') return rest('Free page', 'This page was emptied and waits to be used again. Its old contents are often still readable. A few numbers at the start link it to the next free page.', 'Usually nothing.');
+    if (kind === 'lock') return rest('Page for locking', 'Programs that share a database lock single bytes in this page to say who is reading and who is writing. The bytes themselves are never used.', 'Nothing. No data is ever stored here.');
+    if (kind === 'unclaimed') return rest('Unclaimed page', 'No table, index or list in this file refers to this page, so Bytetour cannot say what it is for.', 'It depends on what the page is.');
+    if (kind === 'overflow') {
+      f.u32be('Next page of this value', { kind: 'pointer', value: v => (v ? `page ${num(v)}` : '0, this is the last one'), is: 'A value too long for one page continues on others. Each names the next.', change: 'The rest of the value would be lost.' });
+      return f.data(f.left, 'Rest of a long value', { is: 'The continuation of a value that did not fit in its row, followed by old bytes if it ends before the page does.', change: 'A small part of one value changes, and nobody would be warned.' });
+    }
+    const from = f.pos, count = Math.min(Math.floor(db.usable / 5), Math.ceil(f.size / db.page) - n);
+    if (count > 0) f.repeat(count, 5, 'Notes about other pages', { kind: 'pointer', value: plural(count, 'note'), is: 'One note of five bytes for each page that follows.', change: 'The database could no longer shrink safely.' }, i => {
+      const type = f.peek('u8', from + 5 * i), up = f.peek('u32be', from + 5 * i + 1);
+      return {
+        name: `Note about page ${num(n + 1 + i)}`, value: `${MAP[type] || 'nothing noted'}${up ? `, belongs to page ${num(up)}` : ''}`,
+        is: 'The first byte says what kind of page it is, the other four which page points at it. To shrink the file, SQLite moves pages from the end into gaps, and must then correct whoever pointed at them.',
+        change: 'When that page is moved, SQLite would correct the wrong place.',
+      };
+    });
+    rest('Unused notes', 'Room for notes about pages that do not exist yet.', 'Nothing.');
+  }
+  const ROLES = { lock: 'for locking', map: 'bookkeeping', free: 'free', overflow: 'rest of a long value', unclaimed: 'unclaimed' };
 
   bytetour.format({
     id: 'sqlite', name: 'SQLite database', wall: 25,
     match: f => f.peekText(15, 0) === 'SQLite format 3',
     parse(f) {
       const p = f.peek('u16be', 16);
-      const db = { bytes: f.bytes, page: p === 1 ? 65536 : p, encoding: ENCODINGS[f.peek('u32be', 56)] || 'utf-8', owners: new Map(), rows: new Map() };
+      const db = { bytes: f.bytes, page: p === 1 ? 65536 : p, encoding: ENCODINGS[f.peek('u32be', 56)] || 'utf-8', owners: new Map(), overflow: new Map(), free: new Set(), shrinks: f.peek('u32be', 52) > 0 };
       db.usable = db.page - (f.peek('u8', 20) || 0);
       f.group('Database header', { kind: 'setting', value: '100 bytes about the whole file', is: 'The first hundred bytes describe the whole database: how big its pages are, how text is written, how often it was changed.', change: 'Most of these numbers must be right, or SQLite does not open the file.' }, () => header(f, db));
       if (!(db.page >= 512) || !Number.isInteger(Math.log2(db.page))) return f.data(f.left, 'Pages', { is: 'The rest of the database. Without a valid page size, it cannot be divided into pages.', change: 'Unknown.' });
-      const items = readSchema(db), free = new Set();
-      for (let trunk = db.free; trunk && !free.has(trunk) && f.peek('u32be', pageStart(db, trunk)) !== undefined;) {
+      const items = readSchema(db), { free } = db;
+      for (let trunk = db.firstFree; trunk && !free.has(trunk) && f.peek('u32be', pageStart(db, trunk)) !== undefined;) {
         free.add(trunk);
         const at = pageStart(db, trunk), count = Math.min(f.peek('u32be', at + 4) || 0, db.page / 4);
         for (let i = 0; i < count; i++) free.add(f.peek('u32be', at + 8 + 4 * i));
         trunk = f.peek('u32be', at);
       }
       for (let n = 1; f.left; n++) {
-        const from = f.pos, length = pageStart(db, n) + db.page - from, owner = db.owners.get(n), info = pageInfo(db, n);
+        const length = pageStart(db, n) + db.page - f.pos, owner = db.owners.get(n), info = pageInfo(db, n), kind = role(db, n);
         if (length > f.left) { f.data(length, `Page ${num(n)}`, {}); return; }
-        const what = owner ? `${n === 1 ? '' : `${owner.type || ''} `}${n === 1 ? owner.name : `“${owner.name}”`}` : free.has(n) ? 'free' : 'overflow';
+        const what = n === 1 && owner ? owner.name : owner ? `${owner.type} “${owner.name}”` : ROLES[kind];
         f.lazy(length, `Page ${num(n)}: ${what}`, {
-          kind: owner ? 'data' : 'filler', says: owner ? `No row uses this spot on page ${num(n)}.` : undefined, value: owner && info ? PAGE_TYPES[info.type] : what,
-          is: n === 1 ? 'The list of tables is itself a table, and it always starts on page 1. Each of its rows holds the command that created a table, word for word.' : owner ? `This page belongs to the ${owner.type} “${owner.name}”. The bytes you point at are not used by any row right now.` : 'No table or index claims this page.',
+          kind: owner || kind === 'overflow' ? 'data' : kind === 'map' ? 'pointer' : 'filler', says: owner ? `No row uses this spot on page ${num(n)}.` : undefined, value: owner && info ? PAGE_TYPES[info.type] : what,
+          is: n === 1 ? 'The list of tables is itself a table, and it always starts on page 1. Each of its rows holds the command that created a table, word for word.' : owner ? `This page belongs to the ${owner.type} “${owner.name}”. The bytes you point at are not used by any row right now.` : 'This page holds no rows.',
           change: 'Each page stands alone. Damage to this one leaves the others readable.',
-        }, g => (owner && info ? treePage(g, db, n) : otherPage(g, free.has(n))));
+        }, g => (owner && info ? treePage(g, db, n) : otherPage(g, db, n, kind)));
       }
       const tables = items.filter(x => x.type === 'table');
-      f.facts.list = tables.map(x => ({ name: x.name, rows: db.rows.get(x) || 0 }));
-      f.facts.summary = `${plural(tables.length, 'table')} on ${plural(Math.ceil(f.size / db.page), 'page')} of ${size(db.page)}.`;
+      // rows is left out when we cannot be sure: better no number than a wrong one.
+      f.facts.list = tables.map(x => ({ name: x.name, ...(x.rows !== undefined ? { rows: x.rows } : { note: x.root ? 'cannot be counted' : 'virtual table' }) }));
+      f.facts.summary = `${plural(tables.length, 'table')} on ${plural(Math.ceil(f.size / db.page), 'page')} of ${size(db.page)}.${f.peek('u8', 19) === 2 ? ' The newest changes may still be in a separate file ending in -wal.' : ''}`;
     },
     tour: [
-      ['Name of the format', 'The most used database in the world', 'It is in every phone and every browser, and it is a single file. It begins with its own name, in plain English.'],
+      ['Name of the format', 'Probably the most used database there is', 'According to its makers, it is in every Android phone, every iPhone and every major browser. A whole database is a single file, and it begins with its own name.'],
       ['Page size', 'A book of equal pages', 'Nothing in this file is ever read in smaller pieces than a page. Page 1 starts at the very first byte and includes this header.'],
       ['Value of sql', 'The database describes itself', 'There is no secret list of tables. The command that created each one is stored as text, and SQLite reads it again every time it opens the file.'],
       ['Positions of the rows', 'Sorting without moving', 'Rows stay where they were written. Only this list of two-byte positions is kept in order. Moving a number is cheaper than moving a row.'],
