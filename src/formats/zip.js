@@ -109,7 +109,7 @@
     if (!info.nameLength) return '';
     return f.text(info.nameLength, copy ? 'File name, second copy' : 'File name', {
       is: `${copy ? 'The same name as in front of the file. This is the copy your file manager lists. ' : ''}The name, with its folders separated by slashes. A ZIP has no real folders: they exist only because names contain them.`,
-      change: copy ? 'The list would show a different name than the one stored next to the data. That trick has been used to disguise dangerous files.' : 'Most programs would not notice: they believe the copy at the end of the ZIP.',
+      change: copy ? 'The list would show a different name than the one stored next to the data.' : 'Most programs would not notice: they believe the copy at the end of the ZIP.',
     });
   }
 

@@ -224,8 +224,10 @@ class AgainstPython(unittest.TestCase):
             db = sqlite3.connect(path, isolation_level=None)
             db.execute(f"PRAGMA page_size = {page_size}")
             db.executescript(script)
+            db.execute("BEGIN")
             for sql, values in rows:
                 db.executemany(sql, values)
+            db.execute("COMMIT")
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
             counts = {t: db.execute('SELECT count(*) FROM "%s"' % t.replace('"', '""')).fetchone()[0] for t in tables}
