@@ -209,7 +209,8 @@
       // A row may have fewer values than the table has columns (some were added later). More means the statement
       // was not understood. Then no value gets a column name.
       const named = isIndex ? total === columns.length + (owner.endsWithRow ? 1 : 0) : total <= columns.length;
-      const nameOf = i => (isIndex && owner.endsWithRow && i === total - 1 ? 'row number' : named ? columns[i] : `item ${i + 1}`);
+      const isRow = i => isIndex && owner.endsWithRow && i === total - 1; // a column may also be called “row number”
+      const nameOf = i => (isRow(i) ? 'row number' : named ? columns[i] : `item ${i + 1}`);
       while (f.pos < listEnd) {
         const i = codes.length;
         codes.push(varField(f, `Type of ${nameOf(i)}`, {
@@ -224,10 +225,10 @@
         if (!bytes || here <= 0) return;
         const value = here === bytes ? readValue(db, f.pos, code) : kind === 'text' ? decode(f.bytes.subarray(f.pos, f.pos + here), db.encoding) : undefined;
         const said = typeof value === 'string' ? quote(value, 80) : typeof value === 'number' || typeof value === 'bigint' ? (kind === 'whole number' ? num(value) : String(value)) : size(bytes);
-        const start = /^item \d+$/.test(column) ? column : `column “${column}”`;
+        const start = !named ? column : `column “${column}”`;
         f.field(here, `Value of ${column}`, value, {
-          kind: kind === 'text' ? 'text' : column === 'row number' ? 'pointer' : 'data', value: said,
-          says: `${here === 1 ? 'This byte is' : `These ${num(here)} bytes are`} ${column === 'row number' ? 'the number of the row to look up' : `the value in ${start}`}: ${said}${here < bytes ? ' … (continues on another page)' : ''}.`,
+          kind: kind === 'text' ? 'text' : isRow(i) ? 'pointer' : 'data', value: said,
+          says: `${here === 1 ? 'This byte is' : `These ${num(here)} bytes are`} ${isRow(i) ? 'the number of the row to look up' : `the value in ${start}`}: ${said}${here < bytes ? ' … (continues on another page)' : ''}.`,
           is: { text: 'Plain text, written straight into the file without quotes or an end mark. The type list says where it stops.', 'whole number': `A whole number in ${plural(bytes, 'byte')}. SQLite picks the smallest size that fits, so small numbers cost little, even in a column of large ones.`, 'number with decimals': 'A number with a decimal point takes 8 bytes: one part for the digits, one for the position of the point. The same format is used by nearly every program and processor.', 'raw bytes': 'Bytes that SQLite stores without asking what they mean: a small picture, for example.' }[kind],
           change: kind === 'text' ? 'You would read a different word. SQLite keeps no checksum for rows, so nobody would warn you.' : 'You would get a different value, and no warning: SQLite keeps no checksum for rows.',
         });

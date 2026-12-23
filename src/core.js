@@ -53,19 +53,6 @@
     return ~crc >>> 0;
   }
 
-  // Decompress with the browser's own zlib and hand each piece to onPiece.
-  // Returns false when the data is damaged. Stops early when onPiece returns false.
-  async function inflate(bytes, how, onPiece) {
-    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(how)).getReader();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) return true;
-        if (onPiece(value) === false) { reader.cancel().catch(() => {}); return true; }
-      }
-    } catch { return false; } // the only way read() fails here is bad compressed data
-  }
-
   // The checksum zlib puts behind compressed data.
   function adler32(bytes, sum = 1) {
     let a = sum & 65535, b = sum >>> 16;
@@ -320,6 +307,6 @@
   globalThis.bytetour = {
     format: x => formats.push(x), formats, KINDS,
     open, locate, find, childrenOf, childAt, sentence, sum,
-    num, plural, hex, quote, size, crc32, adler32, inflate, decode,
+    num, plural, hex, quote, size, crc32, adler32, decode,
   };
 })();

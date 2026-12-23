@@ -171,11 +171,7 @@
           verify: async () => {
             const body = f.bytes.subarray(from, from + packed);
             if (unchecked) return;
-            let real = 0, got = 0, whole = true;
-            if (!squeezed) real = crc32(body);
-            else whole = await inflate(body, 'deflate-raw', piece => { real = crc32(piece, real); got += piece.length; return got < MAX_CHECK; });
-            // Spare bytes behind the squeezed data make unpackers complain, but the contents are all there.
-            if (!whole && twin && got === full && real === crc) return;
+            const { whole, got, sum: real } = squeezed ? await inflate(body, { sumOf: crc32, limit: MAX_CHECK }) : { whole: true, got: packed, sum: crc32(body) };
             if (!whole) return 'This file cannot be unpacked: the squeezed data is damaged.';
             if (got < MAX_CHECK && real !== crc && !(twin && !later && real === own.crc)) return `The checksum does not match. The ZIP says ${hex(crc, 8)}, but the unpacked contents add up to ${hex(real, 8)}. The contents or the checksum were changed after packing.`;
           },

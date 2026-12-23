@@ -115,13 +115,6 @@
     if (info.width && info.height && color) f.facts.summary = `A picture ${num(info.width)} pixels wide and ${num(info.height)} high, in ${color[0]}.`;
   }
 
-  // Is this checksum somewhere in the last bytes of the compressed data?
-  async function endsWith(parts, sum) {
-    const tail = new DataView(await new Blob(parts).slice(-1024).arrayBuffer());
-    for (let i = tail.byteLength - 4; i >= 0; i--) if (tail.getUint32(i) === sum) return true;
-    return false;
-  }
-
   function imageData(f, length, info, isLast) {
     const first = !info.parts.length;
     info.parts.push(f.bytes.subarray(f.pos, f.pos + length));
@@ -165,10 +158,8 @@
         is: `Every row of the picture, packed so that frequent values take a few bits and repeats become “copy what you saw a moment ago”.${unpacked ? ` Unpacked, the whole picture is ${size(unpacked)}.` : ''} No single byte here is a pixel: codes start and stop in the middle of bytes.`,
         change: 'One wrong bit makes the unpacker lose its place, and everything after that point is misread. That is why a damaged picture is often fine at the top and broken from some row down.',
         verify: isLast ? async () => {
-          let got = 0, sum = 1;
-          const whole = await inflate(new Blob(info.parts), 'deflate', piece => { got += piece.length; sum = adler32(piece, sum); return got <= unpacked + 65536 || !unpacked; });
-          // Spare bytes behind the compressed data make unpackers complain, but nothing is lost if the final checksum fits.
-          if (!whole && got >= unpacked && await endsWith(info.parts, sum)) return;
+          const packed = new Uint8Array(await new Blob(info.parts).arrayBuffer());
+          const { whole, got } = await inflate(packed, { zlib: true, sumOf: adler32, start: 1, limit: unpacked ? unpacked + 65536 : Infinity });
           if (!whole) return `Unpacking fails. The compressed data is damaged${got ? ` somewhere after the first ${size(got)} of pixels` : ' near its beginning'}.`;
           if (unpacked && got < unpacked) return `The data unpacks, but gives only ${size(got)} of pixels where the header promised ${size(unpacked)}.`;
         } : undefined,

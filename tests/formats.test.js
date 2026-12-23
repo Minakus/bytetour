@@ -94,3 +94,23 @@ test('how the bytes add up', async () => {
     assert.equal(n.terms.reduce((a, t) => a + t.byte * t.weight, 0) - n.wraps, n.total);
   }
 });
+
+test('the small unpacker agrees with zlib', () => {
+  const zlib = require('node:zlib');
+  let seed = 5;
+  const random = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  const texts = [Buffer.alloc(0), Buffer.from('a'), Buffer.alloc(300000), Buffer.from('to be or not to be, '.repeat(20000)),
+    Buffer.from(Array.from({ length: 200000 }, () => random(256))), Buffer.from(Array.from({ length: 400000 }, (_, i) => (i % 70000 < 35000 ? random(7) * random(9) : i >> 9) & 255))];
+  for (const text of texts) {
+    for (const options of [{ level: 0 }, { level: 1 }, { level: 9 }, { strategy: zlib.constants.Z_FIXED }, { strategy: zlib.constants.Z_HUFFMAN_ONLY }]) {
+      const packed = zlib.deflateRawSync(text, options);
+      for (const spare of [0, 1, 5]) {
+        const r = bt.inflateSlowly(Buffer.concat([packed, Buffer.alloc(spare)]), bt.crc32, 0, Infinity);
+        assert.deepEqual(r, { whole: true, got: text.length, sum: bt.crc32(text), used: packed.length });
+      }
+      if (packed.length > 1) assert.equal(bt.inflateSlowly(packed.subarray(0, packed.length - 1), bt.crc32, 0, Infinity).whole, false);
+    }
+  }
+  const packed = zlib.deflateRawSync(texts[3]); // damage must end in an answer, never in a crash
+  for (let i = 0; i < packed.length; i++) for (const mask of [1, 16, 255]) bt.inflateSlowly(flip(new Uint8Array(packed), i, mask), bt.crc32, 0, 1e6);
+});
