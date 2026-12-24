@@ -138,13 +138,33 @@ test('WAV: a file no player can play is not called healthy', async () => {
 });
 
 test('SQLite: numbers that make SQLite refuse the file are reported', async () => {
-  const cases = { 15: /ends with a zero/, 19: /above 2/, 21: /has to be 64/, 22: /has to be 32/, 23: /has to be 32/, 32: /only 3 pages/, 36: /16,777,216 free pages, but/, 44: /refuses/, 851: /not a command SQLite would have written/ };
+  const cases = { 15: /ends with a zero/, 19: /above 2/, 21: /has to be 64/, 22: /has to be 32/, 23: /has to be 32/, 32: /only 3 pages/, 36: /16,777,216 free pages, but/, 47: /unsupported file format/, 851: /not a command SQLite would have written/ };
   for (const [o, text] of Object.entries(cases)) {
     const { file, problems } = await look(flip(read('sqlite'), Number(o), o === '19' ? 2 : 1));
     assert.match([...problems, bt.locate(file, Number(o)).problem].join(), text, `byte ${o}`);
     assert.ok(problems.length < 2, `byte ${o}: one flipped bit, one problem`);
   }
   assert.equal((await look(flip(read('sqlite'), 17))).problems.length, 1); // without a page size, nothing can be said about pages
+});
+
+test('SQLite: only the last byte of the structure format counts', async () => {
+  for (let o = 44; o < 48; o++) for (let bit = 0; bit < 8; bit++) {
+    const refused = o === 47 && bit !== 2; // the sample says 4, and without bit 2 that is 0
+    assert.equal((await look(flip(read('sqlite'), o, 1 << bit))).problems.length, refused ? 1 : 0, `byte ${o}, bit ${bit}`);
+  }
+});
+
+test('SQLite: raw bytes and numbers in the list of tables', async () => {
+  const birds = [{ name: 'birds', rows: 5 }], below = Array(9).fill(255); // nine such bytes are the number -1
+  const cases = [[826, [96], birds], [902, [94], birds], // raw bytes: SQLite opens both
+    [901, [1], birds], [902, [223], birds], [900, [6], [{ name: 'birds', note: 'cannot be counted' }]], // a number, a type that is too long, a huge page number
+    [893, below, []], [897, below, []]]; // a row and a value with sizes below zero
+  for (const [o, bytes, list] of cases) {
+    const hurt = read('sqlite').slice(); hurt.set(bytes, o);
+    const { file, problems } = await look(hurt), where = `byte ${o}: ${bytes}`;
+    assert.doesNotMatch(problems.join(), /lost its way/, where);
+    assert.deepEqual(file.facts.list, list, where);
+  }
 });
 
 test('SQLite', async () => {

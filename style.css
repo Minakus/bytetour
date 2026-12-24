@@ -96,12 +96,14 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .grid { container-type: inline-size; flex: 1; min-height: 0; background: var(--case); border-radius: 8px; padding: 12px 0 12px 12px; overflow: hidden; }
 .scroller { height: 100%; overflow-y: auto; overflow-x: hidden; position: relative; }
 .rows { position: sticky; top: 0; overflow: hidden; contain: strict; }
-.row { position: absolute; inset: 0 0 auto 0; height: 30px; display: grid; grid-template-columns: minmax(44px, 9%) minmax(0, 1fr) minmax(140px, 21%); gap: 10px; padding-right: 10px; align-items: center; font: 15px/26px var(--mono); }
-.narrow .row { grid-template-columns: 58px minmax(0, 1fr) 88px; gap: 8px; }
+.row { position: absolute; inset: 0 0 auto 0; height: 30px; display: grid; grid-template-columns: minmax(44px, 9%) 1fr minmax(140px, 21%); gap: 10px; padding-right: 10px; align-items: center; font: 15px/26px var(--mono); }
+.narrow .row { grid-template-columns: 58px 1fr minmax(0, 88px); gap: 8px; }
 .row b { font: 14px var(--serifless); color: var(--soft); text-align: right; font-variant-numeric: lining-nums tabular-nums; }
-.hex { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); }
+/* A pair is 2ch wide in any font. The 3px keep it apart from the next one, and the text beside it gives way if it has to. */
+.hex { --pair: minmax(calc(2ch + 3px), 1fr); display: grid; grid-template-columns: repeat(16, var(--pair)); }
 .txt { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); }
-.narrow .hex, .narrow .txt { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+.narrow .hex { grid-template-columns: repeat(8, var(--pair)); }
+.narrow .txt { grid-template-columns: repeat(8, minmax(0, 1fr)); }
 .hex span, .txt i { text-align: center; font-style: normal; height: 26px; cursor: default; white-space: pre; }
 .txt i { font-size: 14px; }
 .hex span, .strip span { background-clip: padding-box; border: 0 solid transparent; }
@@ -119,7 +121,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .hex .gone.here { box-shadow: inset 0 0 0 3px var(--ink); }
 /* Small phones, and tablets held upright: the byte pairs need the room more than the place numbers and the text do. */
 @container (max-width: 370px) {
-  .narrow .row { grid-template-columns: 50px minmax(0, 1fr) 72px; gap: 6px; padding-right: 6px; font-size: min(15px, 4cqw); }
+  .narrow .row { grid-template-columns: 50px 1fr minmax(0, 72px); gap: 6px; padding-right: 6px; font-size: min(15px, 4cqw); }
   .narrow .row b { font-size: 12px; }
   .narrow .txt i { font-size: 13px; }
 }

@@ -346,6 +346,27 @@ class AgainstPython(unittest.TestCase):
     def test_sqlite_without_any_table(self):
         self.assertEqual(self.database("PRAGMA user_version = 5")[0]["facts"]["list"], [])
 
+    def test_sqlite_definitions_stored_as_raw_bytes(self):
+        script = "CREATE TABLE t (a, b); PRAGMA writable_schema = ON; UPDATE sqlite_master SET sql = CAST(sql AS BLOB)"
+        result, _ = self.database(script, [("INSERT INTO t VALUES (?, ?)", [("one", "two")])])
+        self.assertEqual((result["facts"]["list"], raws(result, "Value of b")), ([{"name": "t", "rows": 1}], ["two"]))
+
+    def test_sqlite_settings_are_a_problem_exactly_when_sqlite_refuses_them(self):
+        for at in (19, 21, 22, 23, 44, 45, 46, 47):
+            for bit in range(8):
+                hurt = bytearray(sample("birds.db"))
+                hurt[at] ^= 1 << bit
+                with self.subTest(at=at, bit=bit), tempfile.TemporaryDirectory() as folder:
+                    path = Path(folder) / "t.db"
+                    path.write_bytes(hurt)
+                    db = sqlite3.connect(path)
+                    try:
+                        refused = db.execute("SELECT count(*) FROM birds").fetchone() != (5,)
+                    except sqlite3.DatabaseError:
+                        refused = True
+                    db.close()
+                    self.assertEqual(bool(explain(bytes(hurt))["problems"]), refused)
+
     def test_sqlite_with_a_tail(self):
         for tail in (1, 100, 1023, 1024, 1500):
             result = explain(sample("birds.db") + b"\0" * tail)

@@ -63,6 +63,7 @@ const says = {
   'gif/200/2': /Frame 1 of 12 breaks off before the end\. Frame 1 of 12 looks different: 17% of its pixels changed\./,
   'gif/360/1': /finds 1 frame instead of 12\. The one frame that could be compared looks exactly the same\./,
   'gif/364/0': /All 12 frames look exactly the same\./,
+  'gif/10/0': /finds 0 frames instead of 12\. No frame could be compared\./,
   'gif/20/6': /All 12 frames look different\. In the first of them, frame 1, /,
   'zip/577/0': /The directory is 194 bytes long, not 195\./,
   'zip/0/0': /Bytetour no longer knows what kind of file this is/,
@@ -82,15 +83,23 @@ test('page: a browser without a decoder for single frames says so', { skip: !pro
   assert.match(await visit('gif/373/4', { code: 'delete globalThis.ImageDecoder' }), /The first frame looks exactly the same\. This browser does not let Bytetour compare the frames after it\./);
 });
 
-test('page: byte pairs never touch, however narrow the screen', { skip: !program && 'no browser found', timeout: 60000 }, async () => {
-  const expression = `(() => {
+test('page: frames that cannot be drawn are not called the same', { skip: !program && 'no browser found', timeout: 30000 }, async () => {
+  const box = await visit('gif/373/4', { code: 'if (globalThis.ImageDecoder) ImageDecoder.prototype.decode = () => Promise.reject(new Error());' });
+  assert.match(box, /No frame could be compared\./);
+  assert.doesNotMatch(box, /exactly the same/);
+});
+
+test('page: byte pairs never touch, however narrow the screen', { skip: !program && 'no browser found', timeout: 120000 }, async () => {
+  const expression = font => `(() => {
+    document.documentElement.style.setProperty('--mono', ${JSON.stringify(font)});
     const cell = document.querySelector('.hex span'), pen = document.createElement('canvas').getContext('2d');
     pen.font = getComputedStyle(cell).font;
     return { gap: cell.getBoundingClientRect().width - pen.measureText('6D').width, spill: document.documentElement.scrollWidth - innerWidth };
   })()`;
-  for (const width of [320, 360, 375, 390, 402, 480, 640, 761, 768, 820, 1024, 1181, 1280, 1920]) {
-    const { gap, spill } = await visit('sqlite/2000', { expression, width });
-    assert.ok(gap >= 2, `${width} pixels wide: ${gap.toFixed(1)} pixels between two pairs`);
-    assert.ok(spill <= 0, `${width} pixels wide: the page is ${spill} pixels too wide`);
+  // '' keeps the font of the page. The others are wider, and every system has one of them.
+  for (const font of ['', '"Courier New", "DejaVu Sans Mono", Menlo, monospace']) for (const width of [320, 360, 375, 390, 402, 480, 640, 761, 768, 820, 1024, 1181, 1280, 1920]) {
+    const { gap, spill } = await visit('sqlite/2000', { expression: expression(font), width }), where = `${width} pixels wide${font && ', wide font'}`;
+    assert.ok(gap >= 2, `${where}: ${gap.toFixed(1)} pixels between two pairs`);
+    assert.ok(spill <= 0, `${where}: the page is ${spill} pixels too wide`);
   }
 });

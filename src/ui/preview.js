@@ -53,7 +53,7 @@
       const a = await read(both[0], i), b = await read(both[1], i);
       if (a.complete && !b.complete) torn.push(i + 1);
       const n = b.data.length ? different(b.data, a.data) : a.data.length;
-      if (n) changed.push([i + 1, n]); else same++;
+      if (n) changed.push([i + 1, n]); else if (a.data.length) same++;
     }
     both.forEach(d => d.close());
     const out = [];
@@ -61,7 +61,7 @@
     if (torn.length) out.push(`${torn.length === 1 ? `Frame ${torn[0]} of ${num(had)} breaks` : `${num(torn.length)} of the ${num(had)} frames, starting with frame ${torn[0]}, break`} off before the end.`);
     if (changed.length === 1) out.push(`Frame ${changed[0][0]} of ${num(had)} looks different: ${share(changed[0][1])} of its pixels changed.`);
     if (changed.length > 1) out.push(`${changed.length === had ? 'All' : `${num(changed.length)} of the`} ${num(had)} frames look different. In the first of them, frame ${changed[0][0]}, ${share(changed[0][1])} of the pixels changed.`);
-    if (!torn.length && !changed.length) out.push(same === had && had === has ? `All ${num(had)} frames look exactly the same.` : `${same === 1 ? 'The one frame that could be compared looks' : `The ${num(same)} frames that could be compared look`} exactly the same.`);
+    if (!torn.length && !changed.length) out.push(same === had && had === has ? `All ${num(had)} frames look exactly the same.` : !same ? 'No frame could be compared.' : `${same === 1 ? 'The one frame that could be compared looks' : `The ${num(same)} frames that could be compared look`} exactly the same.`);
     if (tried < shared) out.push(`Only the first ${num(tried)} frames were compared.`);
     return out.join(' ');
   }

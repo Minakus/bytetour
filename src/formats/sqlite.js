@@ -24,11 +24,11 @@
   // A column's type code says both what it is and how many bytes it takes.
   function serial(code) {
     if (code >= 12) return code % 2 ? ['text', (code - 13) / 2] : ['raw bytes', (code - 12) / 2];
-    return [['nothing (NULL)', 0], ['whole number', 1], ['whole number', 2], ['whole number', 3], ['whole number', 4], ['whole number', 6], ['whole number', 8], ['number with decimals', 8], ['the number 0', 0], ['the number 1', 0], ['reserved', 0], ['reserved', 0]][code];
+    return [['nothing (NULL)', 0], ['whole number', 1], ['whole number', 2], ['whole number', 3], ['whole number', 4], ['whole number', 6], ['whole number', 8], ['number with decimals', 8], ['the number 0', 0], ['the number 1', 0], ['reserved', 0], ['reserved', 0]][code] || ['unknown', 0]; // below zero: only in damaged files
   }
   function readValue(db, at, code) {
     const [kind, n] = serial(code), b = db.bytes.subarray(at, at + n);
-    if (code === 0) return null;
+    if (code <= 0) return null;
     if (code === 8 || code === 9) return code - 8;
     if (kind === 'text') return decode(b, db.encoding);
     if (kind === 'raw bytes') return b;
@@ -73,7 +73,7 @@
   // All bytes of a row, collected from its overflow pages too. Undefined if some are missing.
   function wholeRow(db, page, at) {
     const { payload, local, start, overflow } = measure(db, page, at);
-    if (!(payload <= db.bytes.length)) return;
+    if (!(payload >= 0 && payload <= db.bytes.length)) return;
     const out = new Uint8Array(payload);
     out.set(db.bytes.subarray(start, start + local));
     for (let have = local, o = overflow; have < payload; o = u32(db, pageStart(db, o))) {
@@ -108,6 +108,8 @@
     return rows;
   }
 
+  // SQLite reads the whole list of tables as text, whatever type a value claims to have.
+  const asText = (db, v) => (ArrayBuffer.isView(v) ? decode(v, db.encoding) : v === undefined || v === null ? undefined : String(v));
   function readSchema(db) {
     const master = { name: 'list of tables', columns: ['type', 'name', 'tbl_name', 'rootpage', 'sql'] };
     const items = [];
@@ -117,8 +119,8 @@
       const [headerSize, first] = varint(bytes, 0), codes = [];
       for (let p = first; p < headerSize && codes.length < 5;) { const [c, k] = varint(bytes, p); codes.push(c); p += k; }
       let p = headerSize;
-      const [type, name, table, root, sql] = codes.map(c => { const v = readValue({ bytes, encoding: db.encoding }, p, c); p += serial(c)[1]; return v; });
-      if (typeof name === 'string') items.push({ type, name, table, root, sql });
+      const [type, name, table, root, sql] = codes.map(c => { const v = readValue({ bytes, encoding: db.encoding }, p, c); p += serial(c)[1]; return asText(db, v); });
+      if (name !== undefined) items.push({ type, name, table, root: Number(root || 0), sql });
     });
     for (const x of items.filter(x => x.type === 'table')) {
       Object.assign(x, bytetour.sql.table(x.sql));
@@ -156,7 +158,7 @@
     w('u32be', 'First free page', { kind: 'pointer', value: v => (v ? `page ${num(v)}` : '0, there is none'), is: 'Deleting does not make the file smaller. Emptied pages join a waiting list, and this is where the list starts.', change: 'New rows could be written over pages that are still in use.', problem: v => (v > pages ? `There is no page ${num(v)}: the database has only ${plural(pages, 'page')}.` : undefined) });
     w('u32be', 'Number of free pages', { kind: 'size', value: v => plural(v, 'page'), is: 'How many emptied pages wait to be reused. The VACUUM command gives them back to the disk.', change: 'A check of the database would report a contradiction.', problem: v => (v === db.free.size || pages * db.page > f.size ? undefined : `This says ${plural(v, 'free page')}, but the list of free pages leads to ${num(db.free.size)}.`) });
     w('u32be', 'Structure counter', { kind: 'size', value: v => plural(v, 'change'), is: 'Goes up when a table is added, changed or removed. It tells programs to look at the list of tables again.', change: 'A program might use a plan made for tables that no longer look like that.' });
-    w('u32be', 'Structure format', { value: String, is: 'Which features the list of tables may use. 4 is the current one, since 2006.', change: 'A higher number means “too new”, and SQLite refuses.', problem: v => (v > 4 ? 'Nothing above 4 exists, so SQLite refuses the file.' : undefined) });
+    w('u32be', 'Structure format', { value: String, is: 'Which features the list of tables may use. 4 is the current one, since 2006. SQLite looks only at the last of these four bytes.', change: 'If the last byte said more than 4, SQLite would answer “unsupported file format” and not read a single table.', problem: v => ((v & 255) > 4 ? `The last of these bytes says ${v & 255}, and nothing above 4 exists. SQLite answers “unsupported file format” and does not read a single table.` : undefined) });
     w('u32be', 'Suggested memory', { kind: 'size', value: v => (v ? plural(v, 'page') : '0, no suggestion'), is: 'How many pages a program should keep in memory. No longer used.', change: 'Nearly nothing.' });
     w('u32be', 'Self-shrinking', { value: v => (v ? 'on' : 'off'), is: 'Whether the file may shrink by itself when data is deleted. If it is on, extra pages keep track of what is where.', change: 'SQLite would expect bookkeeping pages that do not exist.' });
     w('u32be', 'Text encoding', { value: v => `${v}, ${{ 0: 'not chosen yet', 1: 'UTF-8', 2: 'UTF-16, small part first', 3: 'UTF-16, big part first' }[v] || 'which has no meaning'}`, is: 'How letters are turned into bytes, everywhere in this database. It is decided once, when the first table is created.', change: 'Every word in the database would turn into strange symbols, though none of them has been touched.', problem: v => (v <= 3 ? undefined : 'This has to be 1, 2 or 3, or 0 while there is no table yet.') });
@@ -219,13 +221,13 @@
       while (f.pos < listEnd) {
         const i = codes.length;
         codes.push(varField(f, `Type of ${nameOf(i)}`, {
-          kind: 'setting', value: v => { const [kind, bytes] = serial(v) || ['unknown', 0]; return `${v}, ${kind}${bytes ? ` in ${plural(bytes, 'byte')}` : ''}`; },
+          kind: 'setting', value: v => { const [kind, bytes] = serial(v); return `${v}, ${kind}${bytes ? ` in ${plural(bytes, 'byte')}` : ''}`; },
           is: 'One number says both what the value is and how long it is. For text, take away 13 and halve it. Each row lists its own types, so in SQLite a column can hold a number in one row and a word in the next.',
           change: 'The value would be read as something else, and every value after it would shift.',
         }));
       }
       codes.forEach((code, i) => {
-        const [kind, bytes] = serial(code) || ['', 0], column = nameOf(i);
+        const [kind, bytes] = serial(code), column = nameOf(i);
         const here = Math.min(bytes, localEnd - f.pos);
         if (!bytes || here <= 0) return;
         const value = here === bytes ? readValue(db, f.pos, code) : kind === 'text' ? decode(f.bytes.subarray(f.pos, f.pos + here), db.encoding) : undefined;
@@ -336,7 +338,7 @@
       const items = readSchema(db);
       const tables = items.filter(x => x.type === 'table');
       // rows is left out when we cannot be sure: better no number than a wrong one.
-      f.facts.list = tables.map(x => ({ name: x.name, ...(x.rows !== undefined ? { rows: x.rows } : { note: x.root ? 'cannot be counted' : 'virtual table' }) }));
+      f.facts.list = tables.map(x => ({ name: x.name, ...(x.rows !== undefined ? { rows: x.rows } : { note: x.root === 0 ? 'virtual table' : 'cannot be counted' }) }));
       f.facts.summary = `${plural(tables.length, 'table')} on ${plural(Math.max(1, Math.floor(f.size / db.page)), 'page')} of ${size(db.page)}.${f.peek('u8', 19) === 2 ? ' The newest changes may still be in a separate file ending in -wal.' : ''}`;
       const stated = f.peek('u32be', 24) === f.peek('u32be', 92) ? f.peek('u32be', 28) : 0;
       for (let n = 1; f.left; n++) {

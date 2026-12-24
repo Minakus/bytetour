@@ -6,13 +6,15 @@ Less false confidence after a flipped bit.
 
 - The page no longer says "nobody would be warned" when its own checks find nothing. It now says exactly that: Bytetour did not notice, other programs may be stricter.
 - PNG: all eight bytes of the signature are checked. The label shows the wrong value instead of the right one, and the file counts as damaged.
-- GIF and animated PNG: every frame is compared, not only the first. The report names the frames that look different or break off.
+- GIF and animated PNG: every frame is compared, not only the first. The report names the frames that look different or break off, and says so when no frame could be compared.
 - ZIP: a wrong directory size is reported. WAV: a missing "fmt " or "data" part and the coding 0 are reported. SQLite: header values that make SQLite refuse the file, a list of free pages that does not add up, and entries in the list of tables that SQLite would never write are reported.
+- SQLite: the structure format is a problem only when its last byte is above 4, the only case SQLite refuses.
+- SQLite: raw bytes or numbers in the list of tables no longer stop the explanation of the whole file.
 - SQLite: explanations of rows no longer claim that nobody notices a change. Reading gives no warning, but `PRAGMA integrity_check` may.
 - A few labels described fixed values without looking at the bytes. They now show what is there.
 - GIF: comments in UTF-8 are shown as written, also when a letter is split between two pieces.
 - GIF: a file with a single frame is called a still picture.
-- On narrow screens, byte pairs no longer run into each other.
+- On narrow screens, byte pairs no longer run into each other, whatever font the system has.
 - `tools/dump.js` prints one clear line for a missing, empty or unknown file, and takes `--json` before or after the file name.
 - "1 pixel" instead of "1 pixels", large sizes in GB and beyond, and a file is only called plain text when it is.
 - After a flipped bit, problems the file already had are no longer listed as new.

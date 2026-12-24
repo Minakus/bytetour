@@ -37,6 +37,11 @@ for (const id of Object.keys(SAMPLES)) {
   });
 }
 
+test('sqlite: every bit of the list of tables', () => {
+  const whole = read('sqlite');
+  for (let o = 800; o < 1024; o++) for (let bit = 0; bit < 8; bit++) sound(bt.open(flip(whole, o, 1 << bit)), `byte ${o}, bit ${bit}`);
+});
+
 test('the missing part is counted', async () => {
   const cut = async (id, n) => { const b = read(id); return (await look(b.subarray(0, b.length - n))).problems.join(' '); };
   assert.match(await cut('png', 12 + 16), /The file ends here, 16 bytes missing|The file ends here/);
