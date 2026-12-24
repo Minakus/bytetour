@@ -17,7 +17,7 @@
   };
 
   function format(f, sound) {
-    sound.coding = f.u16le('Coding', { value: v => `${v}, ${CODINGS[v] || 'one Bytetour does not know'}`, is: 'How the sound was turned into numbers. Almost every WAV says 1: no compression, just measurements.', change: 'The numbers would be decoded with the wrong recipe. The result is usually loud noise, so turn the volume down first.' });
+    sound.coding = f.u16le('Coding', { problem: v => (v ? undefined : '0 means “unknown”, so a player cannot tell how to turn the numbers back into sound.'), value: v => `${v}, ${CODINGS[v] || 'one Bytetour does not know'}`, is: 'How the sound was turned into numbers. Almost every WAV says 1: no compression, just measurements.', change: 'The numbers would be decoded with the wrong recipe. The result is usually loud noise, so turn the volume down first.' });
     sound.channels = f.u16le('Number of channels', { kind: 'size', value: v => `${v}${{ 1: ', mono', 2: ', stereo' }[v] || ''}`, is: 'How many recordings run side by side. For stereo, left and right take turns: one sample left, one right, one left.', change: 'Set mono to 2 and every other sample goes to the other ear. The sound plays twice as fast and an octave higher.', problem: v => (v ? undefined : 'There has to be at least one channel.') });
     sound.rate = f.u32le('Sample rate', { value: v => `${num(v)} per second`, is: 'How many times per second the microphone was measured. It must be more than twice the highest pitch you want to keep, and people hear up to about 20,000 vibrations per second. That is where the 44,100 of the CD comes from.', change: 'Double it and the recording plays in half the time with chipmunk voices. Not one sample has changed, only the speed at which they are used.', problem: v => (v ? undefined : 'At 0 samples per second, the sound would never play.') });
     const perSecond = f.u32le('Number of bytes per second', { kind: 'size', value: num, is: 'How fast the file must be read to keep up with the sound. It can be worked out from the other numbers; having it ready spares the player a multiplication.', change: 'Many players ignore it. Others use it to show the length and would show a wrong one.' });
@@ -75,7 +75,7 @@
       f.text(4, 'Note name', { kind: 'signature', encoding: 'latin1', value: v => `${quote(v)}, the ${what}`, is: 'Four letters that say what the next text is. I stands for information.', change: 'The text would lose its label and players would not show it.' });
       const n = f.u32le('Note length', { kind: 'size', value: v => plural(v, 'byte'), is: 'How long the text is, counting the zero that ends it.', change: 'The notes after it would be misread.' });
       if (n) f.text(n, what[0].toUpperCase() + what.slice(1), { value: v => quote(v.replace(/\0+$/, '')), is: 'Text for the listener. It has no effect on the sound.', change: 'Your music player would show something else.' });
-      if (n % 2 && f.left) f.u8('Even-out byte', { kind: 'filler', value: 'a zero byte', is: 'Every part must start at an even position, so an odd one gets an extra byte.', change: 'Its value does not matter, only that it is there.' });
+      if (n % 2 && f.left) f.u8('Even-out byte', { kind: 'filler', value: v => (v ? `${v}, usually zero` : 'a zero byte'), is: 'Every part must start at an even position, so an odd one gets an extra byte.', change: 'Its value does not matter, only that it is there.' });
     }
   }
 
@@ -120,6 +120,8 @@
       f.text(4, 'Contents type', { kind: 'signature', is: 'What is in the box. WAVE means sound.', change: 'The box would be opened, and then nobody would know what to do with it.' });
       // Past the stated end, go on only while the sound is still missing (some recorders leave the size empty).
       while (f.left && !(sound.found && f.pos >= sound.end)) chunk(f, sound);
+      if (sound.coding === undefined) f.problem('There is no part named “fmt ”, so a player cannot tell how to play the sound.');
+      if (!sound.found) f.problem('There is no part named “data”, so there is no sound to play.');
       if (f.left) f.data(f.left, 'Bytes after the end', { kind: 'filler', is: `The box ended here, going by the size at the start, but the file goes on. Players ignore this part.${sound.silent ? ' The file says that it holds no sound at all. If you expected some, it may be here: a recorder that stops suddenly never gets to write down the length.' : ''}`, change: 'You would hear no difference.' });
     },
     tour: [

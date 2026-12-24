@@ -47,6 +47,7 @@
     return k <= most ? k : least;
   }
 
+  const isPageSize = n => n >= 512 && Number.isInteger(Math.log2(n));
   const pageStart = (db, n) => (n - 1) * db.page;
   function pageInfo(db, n) {
     const at = pageStart(db, n) + (n === 1 ? 100 : 0), type = db.bytes[at];
@@ -138,29 +139,31 @@
 
   function header(f, db) {
     const w = (type, name, options) => f[type](name, options);
-    f.text(16, 'Name of the format', { kind: 'signature', value: v => quote(v.replace('\0', '')), is: 'Every SQLite database opens with this phrase and a zero. Your phone and your browser hold dozens of files that start like this.', change: 'SQLite would say “file is not a database”, even with all the data intact.' });
-    w('u16be', 'Page size', { kind: 'size', value: v => (v === 1 ? '65,536 bytes' : plural(v, 'byte')), is: 'The whole file is a stack of pages, all of this size. SQLite only ever reads or writes whole pages, like a book you can only photocopy page by page.', change: 'Every page after the first would be looked for in the wrong place, and the database would count as corrupt.', problem: v => (v === 1 || (v >= 512 && Number.isInteger(Math.log2(v))) ? undefined : 'A page size has to be a power of two between 512 and 65,536.') });
-    const mode = v => (v === 1 ? '1, the classic way' : v === 2 ? '2, with a write-ahead log' : `${v}, from the future`);
+    f.text(16, 'Name of the format', { kind: 'signature', value: v => quote(v.replace('\0', '')), is: 'Every SQLite database opens with this phrase and a zero. Your phone and your browser hold dozens of files that start like this.', change: 'SQLite would say “file is not a database”, even with all the data intact.', problem: v => (v.endsWith('\0') ? undefined : 'The name always ends with a zero byte. Without it, SQLite says “file is not a database”.') });
+    const must = right => v => (v === right ? undefined : `This has to be ${right}. SQLite refuses the file.`);
+    w('u16be', 'Page size', { kind: 'size', value: v => (v === 1 ? '65,536 bytes' : plural(v, 'byte')), is: 'The whole file is a stack of pages, all of this size. SQLite only ever reads or writes whole pages, like a book you can only photocopy page by page.', change: 'Every page after the first would be looked for in the wrong place, and the database would count as corrupt.', problem: v => (v === 1 || isPageSize(v) ? undefined : 'A page size has to be a power of two between 512 and 65,536.') });
+    const mode = v => (v === 1 ? '1, the classic way' : v === 2 ? '2, with a write-ahead log' : v ? `${v}, from the future` : '0, which has no meaning');
     w('u8', 'Version for writing', { value: mode, is: 'How changes are saved. The classic way copies the old page aside first. A write-ahead log collects changes in a second file ending in -wal, so reading and writing can happen at once.', change: 'A number higher than the program knows makes the database read-only.' });
-    w('u8', 'Version for reading', { value: mode, is: 'The same question for programs that only want to read.', change: 'A number higher than the program knows means it cannot open the database at all.' });
+    w('u8', 'Version for reading', { value: mode, is: 'The same question for programs that only want to read.', change: 'A number higher than the program knows means it cannot open the database at all.', problem: v => (v > 2 ? 'No version of SQLite so far can open a database with a number above 2 here.' : undefined) });
     w('u8', 'Reserved space per page', { kind: 'size', value: v => plural(v, 'byte'), is: 'Room left free at the end of every page. Encryption add-ons use it; normally it is 0.', change: 'SQLite would look for the ends of the rows in the wrong place.' });
-    w('u8', 'Largest share of an index page', { value: v => `${v} of 255`, is: 'How much of an index page a single entry may fill. It was meant to be adjustable, and never was.', change: 'It has to be 64. Anything else and SQLite refuses the file.' });
-    w('u8', 'Smallest share of an index page', { value: v => `${v} of 255`, is: 'How much of an entry stays on the page when the rest has to move out.', change: 'It has to be 32.' });
-    w('u8', 'Smallest share of a row page', { value: v => `${v} of 255`, is: 'The same for rows of a table.', change: 'It has to be 32.' });
+    w('u8', 'Largest share of an index page', { value: v => `${v} of 255`, is: 'How much of an index page a single entry may fill. It was meant to be adjustable, and never was.', change: 'It has to be 64. Anything else and SQLite refuses the file.', problem: must(64) });
+    w('u8', 'Smallest share of an index page', { value: v => `${v} of 255`, is: 'How much of an entry stays on the page when the rest has to move out.', change: 'It has to be 32.', problem: must(32) });
+    w('u8', 'Smallest share of a row page', { value: v => `${v} of 255`, is: 'The same for rows of a table.', change: 'It has to be 32.', problem: must(32) });
     w('u32be', 'Change counter', { kind: 'size', value: v => plural(v, 'change'), is: 'Goes up by one with every saved change. Another program that has the database open looks here to see whether what it remembers is out of date.', change: 'Another program might go on working with old data in its memory.' });
     const trusted = f.peek('u32be', 24) === f.peek('u32be', 92); // the rule SQLite itself uses
     w('u32be', 'Number of pages', { kind: 'size', value: v => (v && trusted ? plural(v, 'page') : `${num(v)}, out of date`), is: `How many pages the database has. Multiply by the page size and you get the size of the file.${trusted ? '' : ' An old version of SQLite changed this file later and did not know about this number, so it does not count here.'}`, change: 'SQLite would notice that it does not fit the file.', problem: v => (trusted && db.page && v * db.page > f.size ? `${num(v)} pages of ${num(db.page)} bytes need ${num(v * db.page)} bytes, but the file has only ${num(f.size)}. ${plural(v * db.page - f.size, 'byte')} missing.` : undefined) });
-    db.firstFree = w('u32be', 'First free page', { kind: 'pointer', value: v => (v ? `page ${num(v)}` : '0, there is none'), is: 'Deleting does not make the file smaller. Emptied pages join a waiting list, and this is where the list starts.', change: 'New rows could be written over pages that are still in use.' });
-    w('u32be', 'Number of free pages', { kind: 'size', value: v => plural(v, 'page'), is: 'How many emptied pages wait to be reused. The VACUUM command gives them back to the disk.', change: 'A check of the database would report a contradiction.' });
+    const pages = isPageSize(db.page) ? Math.max(trusted ? f.peek('u32be', 28) : 0, Math.floor(f.size / db.page)) : Infinity;
+    w('u32be', 'First free page', { kind: 'pointer', value: v => (v ? `page ${num(v)}` : '0, there is none'), is: 'Deleting does not make the file smaller. Emptied pages join a waiting list, and this is where the list starts.', change: 'New rows could be written over pages that are still in use.', problem: v => (v > pages ? `There is no page ${num(v)}: the database has only ${plural(pages, 'page')}.` : undefined) });
+    w('u32be', 'Number of free pages', { kind: 'size', value: v => plural(v, 'page'), is: 'How many emptied pages wait to be reused. The VACUUM command gives them back to the disk.', change: 'A check of the database would report a contradiction.', problem: v => (v === db.free.size || pages * db.page > f.size ? undefined : `This says ${plural(v, 'free page')}, but the list of free pages leads to ${num(db.free.size)}.`) });
     w('u32be', 'Structure counter', { kind: 'size', value: v => plural(v, 'change'), is: 'Goes up when a table is added, changed or removed. It tells programs to look at the list of tables again.', change: 'A program might use a plan made for tables that no longer look like that.' });
-    w('u32be', 'Structure format', { value: String, is: 'Which features the list of tables may use. 4 is the current one, since 2006.', change: 'A higher number means “too new”, and SQLite refuses.' });
+    w('u32be', 'Structure format', { value: String, is: 'Which features the list of tables may use. 4 is the current one, since 2006.', change: 'A higher number means “too new”, and SQLite refuses.', problem: v => (v > 4 ? 'Nothing above 4 exists, so SQLite refuses the file.' : undefined) });
     w('u32be', 'Suggested memory', { kind: 'size', value: v => (v ? plural(v, 'page') : '0, no suggestion'), is: 'How many pages a program should keep in memory. No longer used.', change: 'Nearly nothing.' });
     w('u32be', 'Self-shrinking', { value: v => (v ? 'on' : 'off'), is: 'Whether the file may shrink by itself when data is deleted. If it is on, extra pages keep track of what is where.', change: 'SQLite would expect bookkeeping pages that do not exist.' });
     w('u32be', 'Text encoding', { value: v => `${v}, ${{ 0: 'not chosen yet', 1: 'UTF-8', 2: 'UTF-16, small part first', 3: 'UTF-16, big part first' }[v] || 'which has no meaning'}`, is: 'How letters are turned into bytes, everywhere in this database. It is decided once, when the first table is created.', change: 'Every word in the database would turn into strange symbols, though none of them has been touched.', problem: v => (v <= 3 ? undefined : 'This has to be 1, 2 or 3, or 0 while there is no table yet.') });
     w('u32be', 'Version number of the app', { value: num, is: 'Free for the program that owns the database. Apps use it to remember which version of their tables this is.', change: 'The app might try to upgrade tables that are up to date.' });
     w('u32be', 'Step-by-step shrinking', { value: v => (v ? 'yes' : 'no'), is: 'Whether shrinking happens bit by bit when asked, instead of at once.', change: 'Nothing, unless self-shrinking is on.' });
     w('u32be', 'Owner mark', { kind: 'signature', value: v => (v ? hex(v, 8) : '0, not set'), is: 'A number an app can set to say “this database is mine”. Few do.', change: 'Tools that recognize app files by this number would be misled.' });
-    f.field(20, 'Room for the future', undefined, { kind: 'filler', value: 'twenty zeros', is: 'Kept free for ideas that have not come up yet. Until then, SQLite wants to see zeros here.', change: 'Today nothing happens. A future version might read a meaning into it.' });
+    f.field(20, 'Room for the future', b => b.every(x => !x), { kind: 'filler', value: zeros => (zeros ? 'twenty zeros' : 'not only zeros, which is unusual'), is: 'Kept free for ideas that have not come up yet. Until then, SQLite wants to see zeros here.', change: 'Today nothing happens. A future version might read a meaning into it.' });
     w('u32be', 'Counter at last write', { kind: 'check', value: num, is: 'A copy of the change counter. If the two are equal, the page count above can be trusted. If not, an older SQLite wrote the file and did not know about the page count.', change: 'SQLite would distrust the page count and measure the file instead.' });
     w('u32be', 'SQLite version', { value: v => `SQLite ${Math.floor(v / 1e6)}.${Math.floor(v / 1000) % 1000}.${v % 1000}`, is: 'The version of SQLite that last changed the file, with the parts of the number glued together: 3.45.1 becomes 3045001.', change: 'Nothing. It is there for people who hunt bugs.' });
   }
@@ -176,6 +179,8 @@
       ]) : undefined,
     });
   }
+  // The list of tables is special: SQLite reads it on every start and gives up when it does not understand it.
+  const LISTED = { type: /^(table|index|view|trigger)$/, sql: /^CREATE (TABLE|VIEW|TRIGGER|INDEX|UNIQUE INDEX|VIRTUAL TABLE) /i };
   const FLEX = 'It is stored in as few bytes as possible: one for numbers up to 127, more only when needed.';
 
   function cell(f, db, page, owner, n) {
@@ -225,12 +230,14 @@
         if (!bytes || here <= 0) return;
         const value = here === bytes ? readValue(db, f.pos, code) : kind === 'text' ? decode(f.bytes.subarray(f.pos, f.pos + here), db.encoding) : undefined;
         const said = typeof value === 'string' ? quote(value, 80) : typeof value === 'number' || typeof value === 'bigint' ? (kind === 'whole number' ? num(value) : String(value)) : size(bytes);
-        const start = !named ? column : `column “${column}”`;
+        const start = !named ? column : `column “${column}”`, isList = !!owner && !owner.type;
         f.field(here, `Value of ${column}`, value, {
           kind: kind === 'text' ? 'text' : isRow(i) ? 'pointer' : 'data', value: said,
           says: `${here === 1 ? 'This byte is' : `These ${num(here)} bytes are`} ${isRow(i) ? 'the number of the row to look up' : `the value in ${start}`}: ${said}${here < bytes ? ' … (continues on another page)' : ''}.`,
           is: { text: 'Plain text, written straight into the file without quotes or an end mark. The type list says where it stops.', 'whole number': `A whole number in ${plural(bytes, 'byte')}. SQLite picks the smallest size that fits, so small numbers cost little, even in a column of large ones.`, 'number with decimals': 'A number with a decimal point takes 8 bytes: one part for the digits, one for the position of the point. The same format is used by nearly every program and processor.', 'raw bytes': 'Bytes that SQLite stores without asking what they mean: a small picture, for example.' }[kind],
-          change: kind === 'text' ? 'You would read a different word. SQLite keeps no checksum for rows, so nobody would warn you.' : 'You would get a different value, and no warning: SQLite keeps no checksum for rows.',
+          change: isList ? 'SQLite reads this list every time it opens the file. A single wrong letter is often enough to make it call the whole database malformed.'
+            : `You would read a different ${kind === 'text' ? 'word' : 'value'}. SQLite keeps no checksum for rows, so it hands out the changed one without a warning.`,
+          problem: isList && named && typeof value === 'string' && LISTED[column] && !LISTED[column].test(value) ? `This is not a ${column === 'sql' ? 'command' : 'word'} SQLite would have written here. It usually calls such a database malformed and does not open it.` : undefined,
         });
       });
       if (local < payload) {
@@ -296,7 +303,7 @@
     if (kind === 'unclaimed') return rest('Unclaimed page', 'No table, index or list in this file refers to this page, so Bytetour cannot say what it is for.', 'It depends on what the page is.');
     if (kind === 'overflow') {
       f.u32be('Next page of this value', { kind: 'pointer', value: v => (v ? `page ${num(v)}` : '0, this is the last one'), is: 'A value too long for one page continues on others. Each names the next.', change: 'The rest of the value would be lost.' });
-      return f.data(f.left, 'Rest of a long value', { is: 'The continuation of a value that did not fit in its row, followed by old bytes if it ends before the page does.', change: 'A small part of one value changes, and nobody would be warned.' });
+      return f.data(f.left, 'Rest of a long value', { is: 'The continuation of a value that did not fit in its row, followed by old bytes if it ends before the page does.', change: 'A small part of one value changes, and SQLite hands it out without a warning.' });
     }
     const from = f.pos, count = Math.min(Math.floor(db.usable / 5), Math.ceil(f.size / db.page) - n);
     if (count > 0) f.repeat(count, 5, 'Notes about other pages', { kind: 'pointer', value: plural(count, 'note'), is: 'One note of five bytes for each page that follows.', change: 'The database could no longer shrink safely.' }, i => {
@@ -318,15 +325,15 @@
       const p = f.peek('u16be', 16);
       const db = { bytes: f.bytes, page: p === 1 ? 65536 : p, encoding: ENCODINGS[f.peek('u32be', 56)] || 'utf-8', owners: new Map(), overflow: new Map(), free: new Set(), shrinks: f.peek('u32be', 52) > 0 };
       db.usable = db.page - (f.peek('u8', 20) || 0);
-      f.group('Database header', { kind: 'setting', value: '100 bytes about the whole file', is: 'The first hundred bytes describe the whole database: how big its pages are, how text is written, how often it was changed.', change: 'Most of these numbers must be right, or SQLite does not open the file.' }, () => header(f, db));
-      if (!(db.page >= 512) || !Number.isInteger(Math.log2(db.page))) return f.data(f.left, 'Pages', { is: 'The rest of the database. Without a valid page size, it cannot be divided into pages.', change: 'Unknown.' });
-      const items = readSchema(db), { free } = db;
-      for (let trunk = db.firstFree; trunk && !free.has(trunk) && f.peek('u32be', pageStart(db, trunk)) !== undefined;) {
+      for (let trunk = f.peek('u32be', 32), { free } = db; trunk && !free.has(trunk) && f.peek('u32be', pageStart(db, trunk)) !== undefined;) {
         free.add(trunk);
         const at = pageStart(db, trunk), count = Math.min(f.peek('u32be', at + 4) || 0, db.page / 4);
         for (let i = 0; i < count; i++) free.add(f.peek('u32be', at + 8 + 4 * i));
         trunk = f.peek('u32be', at);
       }
+      f.group('Database header', { kind: 'setting', value: '100 bytes about the whole file', is: 'The first hundred bytes describe the whole database: how big its pages are, how text is written, how often it was changed.', change: 'Most of these numbers must be right, or SQLite does not open the file.' }, () => header(f, db));
+      if (!isPageSize(db.page)) return f.data(f.left, 'Pages', { is: 'The rest of the database. Without a valid page size, it cannot be divided into pages.', change: 'Unknown.' });
+      const items = readSchema(db);
       const tables = items.filter(x => x.type === 'table');
       // rows is left out when we cannot be sure: better no number than a wrong one.
       f.facts.list = tables.map(x => ({ name: x.name, ...(x.rows !== undefined ? { rows: x.rows } : { note: x.root ? 'cannot be counted' : 'virtual table' }) }));
@@ -353,7 +360,7 @@
       ['Value of sql', 'The database describes itself', 'There is no secret list of tables. The command that created each one is stored as text, and SQLite reads it again every time it opens the file.'],
       ['Positions of the rows', 'Sorting without moving', 'Rows stay where they were written. Only this list of two-byte positions is kept in order. Moving a number is cheaper than moving a row.'],
       ['Type of name', 'One number, two answers', 'What is it, and how long is it? For text, subtract 13 and halve. This is why SQLite does not care how you declared the column.'],
-      ['Page 2* > Value of *', 'Your data, in plain sight', 'No encryption, no checksum. Flip a bit and the word changes, and nobody will ever notice.'],
+      ['Page 2* > Value of *', 'Your data, in plain sight', 'No encryption, no checksum. Flip a bit and the word changes, and SQLite hands it out without a warning.'],
       ['What was deleted', 'Deleted is not erased', 'This row was removed with DELETE. SQLite only took it off the list. Think of it the next time you sell a phone.'],
     ],
   });

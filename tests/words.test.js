@@ -1,7 +1,7 @@
 // Author: Minakus
 // The explanations are the product, so they are tested too.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('fs'), path = require('path');
-const { bt, SAMPLES, read, look } = require('./helpers.js');
+const { bt, SAMPLES, read, look, flip } = require('./helpers.js');
 
 const JARGON = /\b(unsigned|signed int|uint\d*|int\d+|endian|struct|enum|bitmask|bitfield|offset|payload|header field|magic number)\b/i;
 
@@ -34,6 +34,30 @@ for (const id of Object.keys(SAMPLES).filter(x => x !== 'damaged')) {
     }
   });
 }
+
+test('a label never keeps an old claim when its bytes have changed', () => {
+  for (const id of Object.keys(SAMPLES)) {
+    const whole = read(id), before = bt.open(whole);
+    for (let o = 0; o < Math.min(whole.length, 3072); o++) {
+      const was = bt.locate(before, o);
+      // Long content is shortened or described by its size alone, and packed switches are listed one by one below the sentence.
+      if (was.kind === 'data' || was.end - was.start > 20 || was.bits || /^(Version needed|Text hint|Permissions|What was deleted)$/.test(was.name)) continue;
+      for (let bit = 0; bit < 8; bit++) {
+        const file = bt.open(flip(whole, o, 1 << bit));
+        const now = file.format && bt.locate(file, o);
+        if (now && now.start === was.start && now.end === was.end && now.name === was.name) assert.notEqual(bt.sentence(now), bt.sentence(was), `${id}: byte ${o}, bit ${bit}`);
+      }
+    }
+  }
+});
+
+test('guesses about unknown files are careful', () => {
+  require('../src/ui/label.js');
+  const guess = (...bytes) => bt.ui.guess(new Uint8Array(bytes.flat())), text = s => [...new TextEncoder().encode(s)];
+  for (const s of ['hello', 'Çağrı\r\n\tعربي 🎈', 'é'.repeat(500), `x${'é'.repeat(500)}`]) assert.equal(guess(text(s)), 'It looks like plain text', s);
+  for (const bytes of [[0x89], [0xc3], [0x41, 0x89], [0x41, 0x0b, 0x01], [0x41, 0x7f], [0xc2, 0x85], [0], [0x68, 0, 0x69, 0]]) assert.match(guess(bytes), /do not match/, `${bytes}`);
+  assert.equal(guess([0xff, 0xd8, 0xff, 0xe0]), 'It looks like a JPEG picture');
+});
 
 test('the page loads every format, and the built-in samples match the files', () => {
   const root = path.join(__dirname, '..'), page = fs.readFileSync(path.join(root, 'index.html'), 'utf8');

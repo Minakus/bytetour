@@ -452,6 +452,52 @@ class AgainstPython(unittest.TestCase):
                 im.seek(n)
                 im.load()
 
+    def test_when_we_say_a_reader_refuses_the_file_it_does(self):
+        def sqlite(data):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "t.db"
+                path.write_bytes(data)
+                db = sqlite3.connect(path)
+                try:
+                    if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                        raise sqlite3.DatabaseError("integrity_check")
+                finally:
+                    db.close()
+        cases = [("birds.db", at, bit, sqlite) for at, bit in ((15, 0), (19, 1), (21, 0), (22, 3), (23, 7), (32, 0), (35, 1), (39, 0), (47, 0), (827, 0), (851, 0))]
+        cases += [("recipes.zip", at, bit, lambda data: zipfile.ZipFile(io.BytesIO(data))) for at, bit in ((577, 0), (578, 4))]
+        cases += [("four-notes.wav", at, bit, lambda data: wave.open(io.BytesIO(data))) for at, bit in ((12, 0), (20, 0), (98, 3))]
+        for name, at, bit, read in cases:
+            with self.subTest(name=name, at=at, bit=bit):
+                read(sample(name))
+                hurt = bytearray(sample(name))
+                hurt[at] ^= 1 << bit
+                with self.assertRaises((sqlite3.DatabaseError, zipfile.BadZipFile, wave.Error)):
+                    read(bytes(hurt))
+                self.assertTrue([f for f in explain(bytes(hurt))["fields"] if f.get("problem")])
+
+    def test_png_signature_with_pillow(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is not installed")
+        for at in (0, 4, 5, 6, 7):
+            hurt = bytearray(sample("ridges.png"))
+            hurt[at] ^= 0x80
+            with self.assertRaises(OSError):
+                Image.open(io.BytesIO(hurt))
+            self.assertRegex(explain(bytes(hurt))["problems"][0], "^This should be .* refuse the file")
+
+    def test_gif_comment_with_pillow(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is not installed")
+        frames = [Image.new("P", (20, 10), n) for n in range(3)]
+        for comment in ("plain", "تعليق 🎈 comment", "Çağrı " * 90, "日本語" * 100):
+            buffer = io.BytesIO()
+            frames[0].save(buffer, "GIF", save_all=True, append_images=frames[1:], comment=comment)
+            self.assertEqual("".join(raws(explain(buffer.getvalue()), "Comment text")), comment)
+
 
 if __name__ == "__main__":
     unittest.main()

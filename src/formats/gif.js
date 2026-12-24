@@ -2,7 +2,7 @@
 // GIF. Specification: https://www.w3.org/Graphics/GIF/spec-gif89a.txt
 (function () {
   'use strict';
-  const { num, plural } = bytetour;
+  const { num, plural, quote, decode } = bytetour;
   const bin = (v, n) => v.toString(2).padStart(n, '0');
 
   function palette(f, count, name, is) {
@@ -20,8 +20,17 @@
     });
   }
 
+  // The standard wants plain ASCII in comments, but programs write UTF-8, and older ones Latin-1. A letter can be split
+  // between two pieces, so the whole chain decides which it is, and one decoder then reads all pieces.
+  function words(f) {
+    const all = [];
+    for (let at = f.pos, n; (n = f.peek('u8', at)); at += n + 1) all.push(...f.bytes.subarray(at + 1, at + 1 + n));
+    const text = decode(new Uint8Array(all)), wrong = text.split('\ufffd').length - 1, right = (text.match(/[^\x00-\x7f\ufffd]/gu) || []).length;
+    return new TextDecoder(wrong > right ? 'latin1' : 'utf-8');
+  }
+
   // GIF stores long data as a chain of short pieces, each with its own one-byte length.
-  function pieces(f, name, is, change, kind = 'data') {
+  function pieces(f, name, is, change, decoder) {
     for (let n = 1; ; n++) {
       const length = f.u8('Piece length', {
         kind: 'size', value: v => (v ? plural(v, 'byte') : '0, the end of the chain'),
@@ -29,7 +38,7 @@
         change: v => (v ? 'The next length would be looked for in the wrong place. Everything after it falls out of step.' : 'The program would carry on and swallow whatever comes next as if it were more of the same data.'),
       });
       if (!length) return;
-      if (kind === 'text') f.text(length, name, { encoding: 'latin1', is, change });
+      if (decoder) f.field(length, name, b => decoder.decode(b, { stream: f.peek('u8') > 0 }), { kind: 'text', value: v => quote(v), is, change });
       else f.data(length, n > 1 ? `${name}, piece ${n}` : name, { value: `${plural(length, 'byte')}`, is, change });
     }
   }
@@ -57,8 +66,10 @@
     });
     f.u8('Background color', { kind: 'pointer', value: v => `entry ${v} of the palette`, is: 'The color meant to fill the canvas where no frame covers it. Browsers ignore it and show transparency instead.', change: 'In a browser, nothing.' });
     f.u8('Pixel shape', { value: v => (v ? `${((v + 15) / 64).toFixed(2)} times as wide as tall` : 'not stated, assume square'), is: 'Some old screens had pixels that were not square. This byte let a picture say so.', change: 'Modern programs ignore it.' });
-    f.facts.summary = `An animation stage ${num(w)} pixels wide and ${num(h)} high.`;
+    const room = `${plural(w, 'pixel')} wide and ${num(h)} high`;
+    f.facts.summary = `A canvas ${room}.`;
     if (flags & 128) palette(f, 2 << (flags & 7), 'Shared palette', 'The paint box all frames share. Each color is three bytes: how much red, green and blue light to mix.');
+    return room;
   }
 
   function timing(f) {
@@ -75,12 +86,12 @@
       change: 'With the wrong clean-up rule, moving things leave trails behind them.',
     });
     f.u16le('Frame time', {
-      kind: 'setting', value: v => `${v / 100} seconds`,
+      kind: 'setting', value: v => plural(v / 100, 'second'),
       is: 'How long this frame stays on screen, counted in hundredths of a second. That is why a GIF can run at 50 or 33.3 frames per second, but never at exactly 60.',
-      change: v => `Double it and this frame lasts ${v / 50} seconds. Below 0.02, browsers assume a mistake and slow it down to 0.1.`,
+      change: v => `Double it and this frame lasts ${plural(v / 50, 'second')}. Below 0.02, browsers assume a mistake and slow it down to 0.1.`,
     });
     f.u8('Transparent color', { kind: 'pointer', value: v => `entry ${v} of the palette`, is: 'Pixels with this entry number are not painted at all. They let the frame below show through. It only counts if the last bit of the frame settings is on.', change: 'A different color would turn see-through, punching holes in the picture.' });
-    f.u8('End of settings', { kind: 'filler', value: 'a zero byte', is: 'Closes the chain of pieces, like every extension.', change: 'The program would go on reading settings that are not there.' });
+    f.u8('End of settings', { kind: 'filler', value: v => (v ? `${v}, which is wrong` : 'a zero byte'), problem: v => (v ? 'This should be zero.' : undefined), is: 'Closes the chain of pieces, like every extension.', change: 'The program would go on reading settings that are not there.' });
   }
 
   const LABELS = { 0xf9: 'Frame timing', 0xfe: 'Comment', 0xff: 'Program extension', 0x01: 'Text overlay' };
@@ -95,13 +106,13 @@
       f.u8('Extension marker', { kind: 'signature', value: '“!”', is: 'An exclamation mark announces an extension. A comma announces a frame, and a semicolon the end. The whole format is punctuated like a sentence.', change: 'The program would not know what comes next, and would stop.' });
       f.u8('Extension type', { kind: 'signature', value: v => (LABELS[v] ? LABELS[v].toLowerCase() : `number ${v}, unknown`), is: 'Which of the four kinds of extension this is.', change: 'The bytes after it would be taken for something else.' });
       if (label === 0xf9) return timing(f);
-      if (label === 0xfe) return pieces(f, 'Comment text', 'A note to anyone who looks inside. No viewer shows it.', 'The animation plays exactly the same.', 'text');
+      if (label === 0xfe) return pieces(f, 'Comment text', 'A note to anyone who looks inside. No viewer shows it.', 'The animation plays exactly the same.', words(f));
       if (label === 0xff && f.peek('u8') === 11) {
         f.u8('Program name length', { kind: 'size', value: '11 bytes', is: 'Always 11: eight letters for the program and three for its version.', change: 'The name would be cut in the wrong place.' });
         const app = f.text(11, 'Program name', { encoding: 'latin1', kind: 'signature', is: 'Whose extension this is. The famous one is NETSCAPE2.0: in 1995, version 2.0 of the Netscape browser made animations loop, and browsers still look for that name.', change: 'If it no longer says NETSCAPE2.0, browsers skip it and the animation plays only once.' });
         if (app === 'NETSCAPE2.0' && f.peek('u8') === 3) {
           f.u8('Loop settings length', { kind: 'size', value: '3 bytes', is: 'The size of the loop instruction that follows.', change: 'The loop count would be misread.' });
-          f.u8('Loop instruction', { value: '1, “repeat”', is: 'Tells the browser that the next number is a loop count.', change: 'The loop count would be ignored.' });
+          f.u8('Loop instruction', { value: v => (v === 1 ? '1, “repeat”' : `${v}, not the usual 1`), is: 'Tells the browser that the next number is a loop count.', change: 'The loop count would be ignored.' });
           f.u16le('Loop count', { value: v => (v ? `repeat ${plural(v, 'time')}` : '0, repeat forever'), is: 'How often the animation starts over. Zero means it never stops, and that zero is why GIFs became what they are.', change: 'Set it to 1 and the animation repeats once and then freezes on its last frame.' });
         }
       }
@@ -141,21 +152,20 @@
   }
 
   bytetour.format({
-    id: 'gif', name: 'GIF animation', wall: 330, preview: 'image/gif',
+    id: 'gif', name: 'GIF picture', wall: 330, preview: 'image/gif',
     match: f => /^GIF8[79]a$/.test(f.peekText(6, 0)),
     parse(f) {
+      let room, frames = 0;
       f.text(3, 'GIF signature', { kind: 'signature', is: 'The three letters every GIF starts with. They stand for Graphics Interchange Format.', change: 'No program would recognize the file.' });
       f.text(3, 'Version', { kind: 'signature', value: v => `${v}, from 19${v.slice(0, 2)}`, is: 'There are only two versions. 87a could already hold several pictures; 89a added transparency, comments and the time each picture stays, which made real animation possible.', change: 'Most programs read both the same way, so changing 89a to 87a usually does no harm. Anything else is refused.' });
-      f.group('Canvas', { kind: 'setting', value: 'size and palette', is: 'The stage: how large it is and which colors all frames may use.', change: 'Mistakes here affect every frame.' }, () => screen(f));
-      let frames = 0;
+      f.group('Canvas', { kind: 'setting', value: 'size and palette', is: 'The stage: how large it is and which colors all frames may use.', change: 'Mistakes here affect every frame.' }, () => { room = screen(f); });
       while (f.left) {
         const mark = f.peek('u8');
         if (mark === 0x21) extension(f);
-        else if (mark === 0x2c) frame(f, ++frames);
+        else if (mark === 0x2c) frame(f, f.facts.frames = ++frames);
         else break;
       }
-      const s = f.facts.summary;
-      f.facts.summary = `${s.slice(0, -1)}, with ${plural(frames, 'frame')}.`;
+      f.facts.summary = frames > 1 ? `An animation ${room}, with ${plural(frames, 'frame')}.` : frames ? `A still picture ${room}.` : `An empty canvas ${room}, without a single frame.`;
       const ended = f.peek('u8') === 0x3b;
       if (ended) f.u8('End mark', { kind: 'signature', value: '“;”', is: 'A semicolon closes the file. Everything a GIF has to say comes before it.', change: 'Most viewers would play the animation anyway. Strict ones would call it unfinished.' });
       else if (!f.left) f.problem('The closing semicolon is missing. The file was probably cut off right after a complete part.');

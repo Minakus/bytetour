@@ -24,7 +24,11 @@
     const start = Array.from(bytes.subarray(0, 8), b => hex(b)).join('');
     const hit = KNOWN.find(([magic]) => start.startsWith(magic));
     if (hit) return `It looks like ${hit[1]}`;
-    return bytes.subarray(0, 512).every(b => b > 8 && b !== 127) ? 'It looks like plain text' : 'Its first bytes do not match a format Bytetour knows';
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, 512), { stream: bytes.length > 512 }); // the cut may split a letter
+      if (!/[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f-\x9f]/.test(text)) return 'It looks like plain text';
+    } catch { /* not UTF-8 */ }
+    return 'Its first bytes do not match a format Bytetour knows';
   }
 
   function strangers(file, offset) {
@@ -88,5 +92,5 @@
     change: 'Only a fresh copy brings them back.',
   });
 
-  bytetour.ui = { h, label: render, ghost };
+  bytetour.ui = { h, label: render, ghost, guess };
 })();

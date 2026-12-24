@@ -41,19 +41,22 @@
       is: 'The same 8 bytes open every PNG ever made. They name the format, and each odd one out is there to catch a specific kind of damage.',
       change: 'Change any of them and programs stop recognizing the file as a PNG at all.',
     }, () => {
-      const part = (n, name, value, is, change) => f.field(n, name, undefined, { kind: 'signature', value, is, change });
-      part(1, 'Not-text marker', '137, a value no plain English text contains',
+      const part = (right, name, value, is, change) => f.field(right.length, name, b => Array.from(b), {
+        kind: 'signature', is, change, value: b => (`${b}` === `${right}` ? value : `${b.join(' and ')}, which is wrong`),
+        problem: b => (`${b}` === `${right}` ? undefined : `This should be ${right.join(' and ')}, but it is ${b.join(' and ')}. PNG readers check these eight bytes before anything else and refuse the file.`),
+      });
+      part([137], 'Not-text marker', '137, a value no plain English text contains',
         'It stops programs from mistaking the picture for a text file. It also catches connections that throw away the top bit of every byte: 137 would arrive as 9.',
         'Without it, a text editor could happily open the picture, “fix” it and ruin it.');
-      part(3, 'Format name', '“PNG”', 'The name of the format, readable by anyone who opens the file in a text editor.',
+      part([80, 78, 71], 'Format name', '“PNG”', 'The name of the format, readable by anyone who opens the file in a text editor.',
         'With other letters here, image viewers would answer “unknown file type”, even though every pixel is still in place.');
-      part(2, 'Line ending, Windows style', 'return, then new line',
+      part([13, 10], 'Line ending, Windows style', 'return, then new line',
         'This is how Windows ends a line of text. It is a tripwire: a careless transfer that converts line endings would turn these two bytes into one.',
         'If this pair were altered, a program would know the file had been handled as text on its way here, and that the pixels are ruined too.');
-      part(1, 'Stop sign for DOS', '26, “end of file”',
+      part([26], 'Stop sign for DOS', '26, “end of file”',
         'If you typed this file to the screen on an old DOS computer, output would stop here instead of filling the screen with noise.',
         'Few people would notice today, but every PNG reader checks for it and would refuse the file.');
-      part(1, 'Line ending, Unix style', 'new line',
+      part([10], 'Line ending, Unix style', 'new line',
         'The second tripwire: a transfer that converts line endings the other way would turn this one byte into two.',
         'One extra or missing byte here pushes everything after it out of place.');
     });
@@ -112,7 +115,7 @@
       change: 'Flip it and the rows would be dealt out in the wrong order, scattering the picture.',
       problem: v => (v > 1 ? 'Interlacing can only be 0 or 1.' : undefined),
     });
-    if (info.width && info.height && color) f.facts.summary = `A picture ${num(info.width)} pixels wide and ${num(info.height)} high, in ${color[0]}.`;
+    if (info.width && info.height && color) f.facts.summary = `A picture ${plural(info.width, 'pixel')} wide and ${num(info.height)} high, in ${color[0]}.`;
   }
 
   function imageData(f, length, info, isLast) {
@@ -195,6 +198,7 @@
       f.u8('Divider', { kind: 'filler', value: 'a zero byte', is: 'A zero marks where the title stops and the note begins, since neither has a stated length.', change: 'Without it, title and note would run together.' });
       f.text(length - zero - 1, 'Note', { encoding: 'latin1', is: 'Free text from whoever or whatever made the picture. It can reveal a name or a program, so it is worth a look before you publish.', change: 'The picture would look exactly the same.' });
     },
+    acTL(f) { f.facts.frames = f.peek('u32be'); }, // enough to know that it moves; the fields are not explained yet
     gAMA: f => f.u32be('Gamma', { value: v => `${v / 100000} (stored as ${num(v)})`, is: 'The brightness curve, multiplied by 100,000 so that it fits in a whole number. Many formats avoid fractions this way.', change: 'A smaller number makes programs that respect it draw the picture darker, a larger one lighter.' }),
     sRGB: f => f.u8('Rendering intent', { value: v => ['keep the overall impression', 'keep exact colors where possible', 'keep colors vivid', 'keep exact colors, including the paper white'][v] || `${v}, which has no meaning`, is: 'What to sacrifice when a printer or screen cannot show every color.', change: 'On most screens you would see no difference.' }),
     pHYs(f) {

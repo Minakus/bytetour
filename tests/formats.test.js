@@ -25,6 +25,30 @@ test('PNG: a wrong checksum is found, named and explained', async () => {
   assert.equal(get('Image width').raw, 641);
 });
 
+test('PNG: every bit of the signature is checked, and the label shows what is really there', async () => {
+  for (let o = 0; o < 8; o++) for (let bit = 0; bit < 8; bit++) {
+    const { file, problems } = await look(flip(read('png'), o, 1 << bit)), where = `byte ${o}, bit ${bit}`;
+    if (o >= 1 && o <= 3) { assert.equal(file.format, undefined, where); continue; }
+    assert.match(problems.join(' '), /^This should be [\d and]+, but it is [\d and]+\. PNG readers check/, where);
+    assert.match(bt.locate(file, o).value, /, which is wrong$/, where);
+  }
+  const { file, problems } = await look(flip(read('png'), 0, 0x80)); // a connection that throws away the top bit
+  assert.equal(bt.sentence(bt.locate(file, 0)), 'This byte is the not-text marker: 9, which is wrong.');
+  assert.equal(problems.length, 1);
+});
+
+test('PNG: sizes are readable and in good English', async () => {
+  const header = (w, h) => {
+    const b = read('png').slice(), v = new DataView(b.buffer);
+    v.setUint32(16, w); v.setUint32(20, h); v.setUint32(29, bt.crc32(b.subarray(12, 29)));
+    return look(b);
+  };
+  assert.equal((await header(1, 1)).file.facts.summary, 'A picture 1 pixel wide and 1 high, in red, green and blue.');
+  assert.match((await header(2 ** 31 - 1, 2 ** 31 - 1)).problems.join(), /the header promised 12\.0 EB\.$/);
+  assert.deepEqual([0, 1, 1023, 1024, 1023999, 1024000, 5e9, 3e12, 2 ** 50, 2 ** 63].map(bt.size),
+    ['0 bytes', '1 byte', '1,023 bytes', '1.0 KB', '1000.0 KB', '1.0 MB', '4.7 GB', '2.7 TB', '1.0 PB', '8.0 EB']);
+});
+
 test('PNG: damaged pixels are noticed even when the chunk checksum is repaired', async () => {
   const bytes = flip(read('png'), 1000, 0xff), length = 1808, start = 144;
   new DataView(bytes.buffer).setUint32(start + 8 + length, bt.crc32(bytes.subarray(start + 4, start + 8 + length)));
@@ -41,6 +65,34 @@ test('GIF', async () => {
   assert.deepEqual(problems, []);
 });
 
+// A copy of the sample GIF with another comment, cut into pieces of 255 bytes as every program does.
+function commented(bytes) {
+  const gif = read('gif'), at = 57, chain = [];
+  assert.equal(gif[at], 0xfe);
+  for (let i = 0; i < bytes.length; i += 255) { const part = bytes.slice(i, i + 255); chain.push(part.length, ...part); }
+  return new Uint8Array([...gif.slice(0, at + 1), ...chain, ...gif.slice(at + 2 + gif[at + 1])]);
+}
+
+test('GIF: comments in any alphabet', async () => {
+  const utf8 = s => Array.from(new TextEncoder().encode(s)), said = r => r.fields.filter(f => f.name === 'Comment text').map(f => f.raw).join('');
+  for (const text of ['plain words', 'تعليق 🎈 comment', 'שלום', 'Çağrı, ışık, gölge', '日本語', '🎈'.repeat(200), `x${'é'.repeat(400)}`]) {
+    const r = await look(commented(utf8(text)));
+    assert.equal(said(r), text);
+    assert.deepEqual(r.problems, []);
+  }
+  assert.equal(said(await look(commented([0x63, 0x61, 0x66, 0xe9]))), 'café'); // Latin-1, from an older program
+  const hurt = utf8('تعليق طويل'); hurt[2] ^= 0x40; // one wrong bit must not turn all the other letters into symbols
+  assert.match(said(await look(commented(hurt))), /^ت.+ليق طويل$/);
+});
+
+test('GIF: a still picture is not called an animation', async () => {
+  const gif = read('gif'), { get, file } = await look(gif), still = async from => (await look(new Uint8Array([...gif.slice(0, from), 0x3b]))).file.facts.summary;
+  assert.equal(file.facts.summary, 'An animation 120 pixels wide and 80 high, with 12 frames.');
+  assert.equal(await still(get('Frame timing', 1).start), 'A still picture 120 pixels wide and 80 high.');
+  assert.equal(await still(get('Frame timing').start), 'An empty canvas 120 pixels wide and 80 high, without a single frame.');
+  assert.doesNotMatch(file.format.name, /animation/);
+});
+
 test('ZIP', async () => {
   const { file, get, problems } = await look(read('zip'));
   expect(get, { 'Method': 0, 'Total number of entries': 3, 'File name': 'hello.txt', 'ZIP comment': 'A small archive to look into.' });
@@ -53,6 +105,10 @@ test('ZIP', async () => {
 test('ZIP: changed contents and disagreeing copies are reported', async () => {
   assert.match((await look(flip(read('zip'), 45))).problems[0], /The checksum does not match/);
   assert.match((await look(flip(read('zip'), 14))).problems[0], /The two copies disagree/);
+});
+
+test('ZIP: a wrong directory size is reported', async () => {
+  for (let bit = 0; bit < 32; bit++) assert.match((await look(flip(read('zip'), 577 + (bit >> 3), 1 << (bit & 7)))).problems.join(), /The directory is 194 bytes long/, `bit ${bit}`);
 });
 
 test('WAV', async () => {
@@ -73,6 +129,22 @@ test('WAV: 8-bit, 24-bit and decimal samples', async () => {
   assert.equal((await look(make(1, 24, [0, 0, 0xc0]))).get('Sample 0').raw, -4194304);
   assert.deepEqual((await look(make(1, 12, [0, 0]))).problems, []); // 12 bits live in 2 bytes, that is not a contradiction
   assert.match((await look(make(3, 32, [0, 0, 0, 0x3f]))).get('Sample 0').value, /pushed out 50%/);
+});
+
+test('WAV: a file no player can play is not called healthy', async () => {
+  assert.match((await look(flip(read('wav'), 20))).problems.join(), /0 means “unknown”/);
+  assert.match((await look(flip(read('wav'), 12))).problems.join(), /no part named “fmt ”/);
+  assert.match((await look(flip(read('wav'), 98))).problems.join(), /no part named “data”/);
+});
+
+test('SQLite: numbers that make SQLite refuse the file are reported', async () => {
+  const cases = { 15: /ends with a zero/, 19: /above 2/, 21: /has to be 64/, 22: /has to be 32/, 23: /has to be 32/, 32: /only 3 pages/, 36: /16,777,216 free pages, but/, 44: /refuses/, 851: /not a command SQLite would have written/ };
+  for (const [o, text] of Object.entries(cases)) {
+    const { file, problems } = await look(flip(read('sqlite'), Number(o), o === '19' ? 2 : 1));
+    assert.match([...problems, bt.locate(file, Number(o)).problem].join(), text, `byte ${o}`);
+    assert.ok(problems.length < 2, `byte ${o}: one flipped bit, one problem`);
+  }
+  assert.equal((await look(flip(read('sqlite'), 17))).problems.length, 1); // without a page size, nothing can be said about pages
 });
 
 test('SQLite', async () => {

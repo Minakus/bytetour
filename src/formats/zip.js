@@ -5,7 +5,7 @@
   const { num, plural, hex, quote, size, crc32, inflate, decode } = bytetour;
 
   const LOCAL = 0x04034b50, CENTRAL = 0x02014b50, END = 0x06054b50, DESCRIPTOR = 0x08074b50;
-  const END64 = 0x06064b50, LOCATOR64 = 0x07064b50;
+  const END64 = 0x06064b50, LOCATOR64 = 0x07064b50, SIGNED = 0x05054b50;
   const METHODS = { 0: 'stored as is, not squeezed', 8: 'deflate, the usual one', 9: 'deflate64', 12: 'bzip2', 14: 'LZMA', 93: 'Zstandard', 95: 'XZ', 99: 'encrypted with AES' };
   const SYSTEMS = { 0: 'DOS or Windows', 3: 'Unix, Linux or macOS', 7: 'classic Mac OS', 10: 'Windows NT', 19: 'macOS' };
   const EXTRAS = { 1: 'sizes in long form (ZIP64)', 0x000a: 'exact Windows times', 0x5455: 'exact time in universal time', 0x7875: 'Unix owner numbers', 0x9901: 'AES encryption details' };
@@ -56,7 +56,7 @@
     }
     // Complete: every promised entry was read and every file is where it should be.
     const complete = entries.length === count && entries.every(x => f.peek('u32le', x.start) === LOCAL);
-    return { found, entries, directory, end, complete, shift };
+    return { found, entries, directory, end, complete, shift, length: at - directory };
   }
 
   // Fields that appear both in front of a file and in the directory.
@@ -67,7 +67,7 @@
       ? 'The two copies disagree: the directory at the end of the ZIP says something else. One of them is damaged, or someone edited the ZIP carelessly. Different programs may trust different copies.' : undefined);
     f.u16le('Version needed', { value: v => ((v & 255) / 10).toFixed(1), is: `${again}The oldest ZIP version that can unpack this file. 2.0 is enough for nearly everything.`, change: 'Set it too high and old programs refuse a file they could in fact have opened.' });
     info.flags = f.u16le('Switches', {
-      value: v => [v & 1 && 'encrypted', v & 8 && 'sizes come later', v & 2048 && 'name in Unicode'].filter(Boolean).join(', ') || 'all off',
+      value: v => [v & 1 && 'encrypted', v & 8 && 'sizes come later', v & 2048 && 'name in Unicode'].filter(Boolean).join(', ') || (v ? 'only rarely used ones are on' : 'all off'),
       is: `${again}Sixteen yes-or-no switches, most of them unused.`,
       bits: v => [
         { bits: bin(v >> 12, 4), name: 'Reserved', means: 'not used' },
@@ -213,7 +213,7 @@
       f.u16le('Disk with the directory', { kind: 'pointer', value: v => `number ${v}`, is: 'The disk on which the directory starts.', change: 'Some programs would ask for the missing disks.' });
       f.u16le('Number of entries on this disk', { kind: 'size', value: num, is: 'How many files are listed on this disk.', change: 'Strict programs compare it with the total and complain.' });
       f.u16le('Total number of entries', { kind: 'size', value: v => (v === 65535 ? 'too many for 2 bytes, see the ZIP64 record' : num(v)), is: 'How many files and folders the ZIP contains. Two bytes end at 65,535, one of the reasons for the later ZIP64 extension.', change: 'Files past this count would be ignored, or the program would complain.' });
-      f.u32le('Directory size', { kind: 'size', value: v => plural(v, 'byte'), is: 'How long the table of contents is.', change: 'The program would read too little or too much of it.' });
+      f.u32le('Directory size', { kind: 'size', value: v => (v === ELSEWHERE ? 'not here, see the ZIP64 record' : plural(v, 'byte')), is: 'How long the table of contents is.', change: 'The program would read too little or too much of it.', problem: v => (!zip.complete || [zip.length, ELSEWHERE].includes(v) || f.peek('u32le', zip.directory + zip.length) === SIGNED ? undefined : `The directory is ${plural(zip.length, 'byte')} long, not ${num(v)}. Some programs refuse to open the whole ZIP because of that.`) });
       f.u32le('Where the directory starts', { kind: 'pointer', value: v => `byte ${num(v)}`, is: 'The first jump every ZIP program makes: from here back to the table of contents.', change: 'The program would land in the wrong place and see garbage instead of file names.', problem: v => (v === 0xffffffff || [CENTRAL, END].includes(f.peek('u32le', v + zip.shift)) ? undefined : 'The directory is not at that place.') });
       const n = f.u16le('ZIP comment length', { kind: 'size', value: v => (v ? plural(v, 'byte') : '0, there is no comment'), is: 'How long the comment for the whole ZIP is.', change: 'Strict programs would say that bytes are missing or left over.' });
       if (n) f.text(n, 'ZIP comment', { is: 'A note for the whole ZIP. Because its length varies, programs have to search backwards for the end marker.', change: 'Only the note changes.' });

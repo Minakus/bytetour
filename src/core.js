@@ -39,8 +39,13 @@
   const num = n => FORMAT.format(n);
   const plural = (n, one, many = one + 's') => `${num(n)} ${n === 1 ? one : many}`;
   const hex = (n, width = 2) => n.toString(16).toUpperCase().padStart(width, '0');
-  const quote = (s, max = 60) => `“${s.length > max ? s.slice(0, max) + '…' : s}”`;
-  const size = n => (n < 1024 ? plural(n, 'byte') : n < 1024000 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+  const quote = (s, max = 60) => `“${s.length > max ? s.slice(0, max).replace(/[\ud800-\udbff]$/, '') + '…' : s}”`; // never half an emoji
+  function size(n) {
+    if (n < 1024) return plural(n, 'byte');
+    let unit = -1;
+    do { n /= 1024; unit++; } while (n >= 1000 && unit < 5);
+    return `${n.toFixed(1)} ${['KB', 'MB', 'GB', 'TB', 'PB', 'EB'][unit]}`;
+  }
 
   const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
     for (let k = 0; k < 8; k++) n = n & 1 ? (n >>> 1) ^ 0xedb88320 : n >>> 1;
