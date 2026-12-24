@@ -7,8 +7,10 @@ Less false confidence after a flipped bit.
 - The page no longer says "nobody would be warned" when its own checks find nothing. It now says exactly that: Bytetour did not notice, other programs may be stricter.
 - PNG: all eight bytes of the signature are checked. The label shows the wrong value instead of the right one, and the file counts as damaged.
 - GIF and animated PNG: every frame is compared, not only the first. The report names the frames that look different or break off, and says so when no frame could be compared.
-- ZIP: a wrong directory size is reported. WAV: a missing "fmt " or "data" part and the coding 0 are reported. SQLite: header values that make SQLite refuse the file, a list of free pages that does not add up, and entries in the list of tables that SQLite would never write are reported.
-- SQLite: the structure format is a problem only when its last byte is above 4, the only case SQLite refuses.
+- ZIP: a wrong directory size is reported. WAV: a missing "fmt " or "data" part and the coding 0 are reported. SQLite: most header values that make SQLite refuse the file, a list of free pages that does not add up, and entries in the list of tables that SQLite would never write are reported.
+- SQLite: the structure format is a problem only when its last byte is above 4, the only case SQLite refuses. The text encoding is read from its last two bits, as SQLite does, so other bits no longer count as a problem or hide the tables of a UTF-16 database.
+- SQLite: the explanations of the text encoding and of step-by-step shrinking say what SQLite really does when they change.
+- SQLite: an ordinary table whose first page is damaged to 0 is no longer called a virtual table.
 - SQLite: raw bytes or numbers in the list of tables no longer stop the explanation of the whole file.
 - SQLite: explanations of rows no longer claim that nobody notices a change. Reading gives no warning, but `PRAGMA integrity_check` may.
 - A few labels described fixed values without looking at the bytes. They now show what is there.

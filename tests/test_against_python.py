@@ -301,7 +301,7 @@ class AgainstPython(unittest.TestCase):
             result, _ = self.database("CREATE VIRTUAL TABLE notes USING fts5 (title, body); INSERT INTO notes VALUES ('one', 'some words here')")
         except sqlite3.OperationalError:
             self.skipTest("this SQLite has no FTS5")
-        self.assertNotIn("rows", [t for t in result["facts"]["list"] if t["name"] == "notes"][0])
+        self.assertIn({"name": "notes", "note": "virtual table"}, result["facts"]["list"])
 
     def test_sqlite_auto_vacuum(self):
         for size in (512, 1024):
@@ -366,6 +366,54 @@ class AgainstPython(unittest.TestCase):
                         refused = True
                     db.close()
                     self.assertEqual(bool(explain(bytes(hurt))["problems"]), refused)
+
+    def test_sqlite_text_encoding_is_read_as_sqlite_reads_it(self):
+        """Only the last two bits count. The wrong ones make the list of tables unreadable."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "t.db"
+            for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+                path.unlink(missing_ok=True)
+                db = sqlite3.connect(path)
+                db.executescript(f"PRAGMA encoding = '{encoding}'; CREATE TABLE t (a); INSERT INTO t VALUES ('word')")
+                db.close()
+                data = path.read_bytes()
+                for at in (56, 57, 58, 59):
+                    for bit in range(8):
+                        hurt = bytearray(data)
+                        hurt[at] ^= 1 << bit
+                        path.write_bytes(hurt)
+                        with self.subTest(encoding=encoding, at=at, bit=bit):
+                            db = sqlite3.connect(path)
+                            try:
+                                self.assertEqual(db.execute("SELECT a FROM t").fetchall(), [("word",)])
+                                tables = [{"name": "t", "rows": 1}]
+                            except sqlite3.DatabaseError as error:
+                                self.assertIn("malformed database schema", str(error))
+                                tables = []
+                            db.close()
+                            result = explain(bytes(hurt))
+                            self.assertEqual(result["facts"]["list"], tables)
+                            if tables:
+                                self.assertEqual((result["problems"], raws(result, "Value of a")), ([], ["word"]))
+
+    def test_sqlite_step_by_step_shrinking(self):
+        """What the explanation says about a changed setting, asked of SQLite itself."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "t.db"
+            for mode, changed in (("NONE", 0), ("FULL", 2), ("INCREMENTAL", 1)):
+                path.unlink(missing_ok=True)
+                db = sqlite3.connect(path)
+                db.executescript(f"PRAGMA auto_vacuum = {mode}; CREATE TABLE t (a); INSERT INTO t VALUES (7)")
+                db.close()
+                hurt = bytearray(path.read_bytes())
+                hurt[67] ^= 1
+                path.write_bytes(hurt)
+                with self.subTest(mode=mode):
+                    db = sqlite3.connect(path)
+                    self.assertEqual(db.execute("SELECT a FROM t").fetchall(), [(7,)])
+                    self.assertEqual(db.execute("PRAGMA auto_vacuum").fetchone()[0], changed)
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0] == "ok", mode != "NONE")
+                    db.close()
 
     def test_sqlite_with_a_tail(self):
         for tail in (1, 100, 1023, 1024, 1500):

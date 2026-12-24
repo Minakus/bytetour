@@ -158,6 +158,7 @@ test('SQLite: raw bytes and numbers in the list of tables', async () => {
   const birds = [{ name: 'birds', rows: 5 }], below = Array(9).fill(255); // nine such bytes are the number -1
   const cases = [[826, [96], birds], [902, [94], birds], // raw bytes: SQLite opens both
     [901, [1], birds], [902, [223], birds], [900, [6], [{ name: 'birds', note: 'cannot be counted' }]], // a number, a type that is too long, a huge page number
+    [918, [0], [{ name: 'birds', note: 'cannot be counted' }]], // no first page, but still an ordinary table
     [893, below, []], [897, below, []]]; // a row and a value with sizes below zero
   for (const [o, bytes, list] of cases) {
     const hurt = read('sqlite').slice(); hurt.set(bytes, o);

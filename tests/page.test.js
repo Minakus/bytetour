@@ -96,7 +96,7 @@ test('page: byte pairs never touch, however narrow the screen', { skip: !program
     pen.font = getComputedStyle(cell).font;
     return { gap: cell.getBoundingClientRect().width - pen.measureText('6D').width, spill: document.documentElement.scrollWidth - innerWidth };
   })()`;
-  // '' keeps the font of the page. The others are wider, and every system has one of them.
+  // '' keeps the font of the page. On Windows the others are wider, and every system has one of them.
   for (const font of ['', '"Courier New", "DejaVu Sans Mono", Menlo, monospace']) for (const width of [320, 360, 375, 390, 402, 480, 640, 761, 768, 820, 1024, 1181, 1280, 1920]) {
     const { gap, spill } = await visit('sqlite/2000', { expression: expression(font), width }), where = `${width} pixels wide${font && ', wide font'}`;
     assert.ok(gap >= 2, `${where}: ${gap.toFixed(1)} pixels between two pairs`);
