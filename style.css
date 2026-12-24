@@ -93,7 +93,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .more { padding: 4px 8px; color: var(--soft); }
 
 /* Byte grid */
-.grid { flex: 1; min-height: 0; background: var(--case); border-radius: 8px; padding: 12px 0 12px 12px; overflow: hidden; }
+.grid { container-type: inline-size; flex: 1; min-height: 0; background: var(--case); border-radius: 8px; padding: 12px 0 12px 12px; overflow: hidden; }
 .scroller { height: 100%; overflow-y: auto; overflow-x: hidden; position: relative; }
 .rows { position: sticky; top: 0; overflow: hidden; contain: strict; }
 .row { position: absolute; inset: 0 0 auto 0; height: 30px; display: grid; grid-template-columns: minmax(44px, 9%) minmax(0, 1fr) minmax(140px, 21%); gap: 10px; padding-right: 10px; align-items: center; font: 15px/26px var(--mono); }
@@ -117,6 +117,12 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .txt .here { box-shadow: inset 0 -3px 0 var(--ink); }
 .hex .gone { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink) 35%, transparent); color: var(--soft); border-radius: 4px; }
 .hex .gone.here { box-shadow: inset 0 0 0 3px var(--ink); }
+/* Small phones, and tablets held upright: the byte pairs need the room more than the place numbers and the text do. */
+@container (max-width: 370px) {
+  .narrow .row { grid-template-columns: 50px minmax(0, 1fr) 72px; gap: 6px; padding-right: 6px; font-size: min(15px, 4cqw); }
+  .narrow .row b { font-size: 12px; }
+  .narrow .txt i { font-size: 13px; }
+}
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; padding-top: 10px; font-size: 15px; }
 .legend li::before { content: ""; display: inline-block; width: 18px; height: 11px; border-radius: 4px; margin-right: 6px; background: light-dark(oklch(0.62 calc(var(--c) * 1.4) var(--h)), oklch(0.74 calc(var(--c) * 1.2) var(--h))); }
 
