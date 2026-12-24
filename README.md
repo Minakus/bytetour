@@ -19,7 +19,7 @@ Most hex tools are made for people who already know the format. Bytetour is for 
 
 - **Point at bytes.** Colors stand for meaning: name tags, sizes, settings, signposts, words, content, checksums, empty space.
 - **Take a tour.** Each format has a guided tour with 7 stops. Press `T`.
-- **Break something.** Click one of a byte's eight switches. Bytetour reads the file again and tells you what changed, which checksum noticed, and what your browser makes of the result ("still shows a picture, but 59% of the pixels are different"). Your file on disk is never touched.
+- **Break something.** Click one of a byte's eight switches. Bytetour reads the file again and tells you what changed, which checksum noticed, and what your browser makes of the result ("Frame 2 of 12 looks different: 17% of its pixels changed"). Your file on disk is never touched.
 - **Open damaged files.** Cut-off downloads are explained ("The file ends here, 280 bytes missing") and the missing bytes appear as empty places.
 - **Share a spot.** With the samples, the address points at the byte: `index.html#png/16`. Add a bit to share a break: `index.html#gif/20/6`.
 - **Use the keyboard.** Arrows, Page Up/Down, Home, End, `N` and `P` for next and previous field, `T` for the tour, `Esc` to let go.
@@ -46,6 +46,8 @@ The same explanations work in a terminal, with Node 22 or newer:
 node tools/dump.js samples/ridges.png
 ```
 
+Add `--json` for a version that programs can read. For a file it cannot explain, it prints one line and ends with exit code 1.
+
 ## Limits
 
 - Five formats. For anything else you see the bytes, but not their meaning.
@@ -55,7 +57,8 @@ node tools/dump.js samples/ridges.png
 - ZIP: encrypted entries and methods other than "stored" and "deflate" are not checked, and say so. Old names with accents, written without the Unicode switch, can look wrong.
 - WAV: only uncompressed sound is taken apart into samples.
 - SQLite: a separate `-wal` file is not read, so very recent changes can be missing, also from the row counts. Column names come from the `CREATE` statement stored in the file. When Bytetour cannot match a statement to the stored values, it says "item 1", "item 2" instead of guessing, and it shows no row count for virtual tables.
-- "No problems" means that nothing contradicts itself in the parts Bytetour checks. It is not a guarantee that the file is healthy, and extra bytes after the end of a file are shown, but not called a problem.
+- "No problems" means that nothing contradicts itself in the parts Bytetour checks. It is not a guarantee that the file is healthy, and extra bytes after the end of a file are shown, but not called a problem. Other programs can be stricter. The gap is widest for SQLite: Bytetour checks some numbers in the header, but most damage inside a page goes unnoticed, and what it does find there appears on the label, not in the list of problems. `PRAGMA integrity_check` is the real test.
+- After a flipped bit, animations are compared frame by frame, up to 100 million pixels in total; beyond that, Bytetour says how many frames it compared. Only the pictures are compared, not the timing. This needs a browser with `ImageDecoder`. Without it, only the first frame is compared, and the page says so. Pictures of more than 4 million pixels are not compared.
 - It needs a browser from 2024 or later. It has been checked in Chromium only, so reports from Firefox and Safari are welcome.
 
 ## Similar tools
@@ -77,7 +80,7 @@ node --test "tests/*.test.js"
 python -m unittest discover tests
 ```
 
-The first checks known values, cuts and damages every sample in thousands of ways, and makes sure no explanation is missing or falls back into jargon. The second compares the results with Python's own `zlib`, `zipfile`, `wave` and `sqlite3`, including ZIP64 files, tables without row numbers and self-shrinking databases.
+The first checks known values, cuts and damages every sample in thousands of ways, and makes sure no explanation is missing, out of date or full of jargon. It also opens the page in Chrome, Chromium or Edge without a window, flips bits and reads the answer; without such a browser, those tests are skipped. The second compares the results with Python's own `zlib`, `zipfile`, `wave` and `sqlite3`, including ZIP64 files, tables without row numbers and self-shrinking databases.
 
 ## License
 

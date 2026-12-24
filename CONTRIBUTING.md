@@ -79,4 +79,4 @@ node --test "tests/*.test.js"
 python -m unittest discover tests
 ```
 
-Node 22 or newer, Python 3.10 or newer, nothing to install. (One GIF test uses Pillow and is skipped without it.) After changing `make_samples.py`, run `python samples/make_samples.py` and commit the new files.
+Node 22 or newer, Python 3.10 or newer, nothing to install. (A few tests use Pillow, and the page tests use Chrome, Chromium or Edge. Both are skipped when missing. Set `CHROME` to the path of your browser if it is not found.) After changing `make_samples.py`, run `python samples/make_samples.py` and commit the new files.
