@@ -6,29 +6,74 @@
   const { h } = bytetour.ui;
   let url;
 
-  async function pixels(img) {
-    const w = img.naturalWidth, t = img.naturalHeight;
-    if (!w || !t || w * t > 4e6) return;
-    const c = h('canvas', { width: w, height: t }), g = c.getContext('2d', { willReadFrequently: true });
-    g.drawImage(img, 0, 0);
-    return { w, t, data: new Uint32Array(g.getImageData(0, 0, w, t).data.buffer) };
+  const LARGEST = 4e6, MOST = 1e8; // pixels: in one picture, and in all frames together. More would keep the page busy for too long.
+  const sheet = (w, t) => h('canvas', { width: w, height: t }).getContext('2d', { willReadFrequently: true });
+  function pixels(g, image) {
+    const { width, height } = g.canvas;
+    g.clearRect(0, 0, width, height);
+    g.drawImage(image, 0, 0);
+    return new Uint32Array(g.getImageData(0, 0, width, height).data.buffer);
   }
-
-  function compare(before, after) {
-    if (!before || !after) return 'Your browser still shows a picture.';
-    if (before.w !== after.w || before.t !== after.t) return `Your browser now shows a picture of ${num(after.w)} × ${num(after.t)} pixels.`;
+  function different(a, b) {
     let n = 0;
-    for (let i = 0; i < before.data.length; i++) if (before.data[i] !== after.data[i]) n++;
-    if (!n) return 'Your browser shows exactly the same picture.';
-    const share = (n / before.data.length) * 100;
-    return `Your browser still shows a picture, but ${share < 1 ? 'fewer than 1' : Math.round(share)}% of the pixels are different.`;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++;
+    return n;
   }
 
-  // Loads the picture. Answers with its pixels, or null if the browser refuses it.
+  // Compares two pictures from preview() and answers in words.
+  async function compare(before, after) {
+    if (!before) return 'Your browser shows a picture now. Before, it refused.';
+    const { w, t } = after;
+    if (before.w !== w || before.t !== t) return `Your browser now shows a picture of ${num(w)} × ${plural(t, 'pixel')}.`;
+    if (!after.first) return 'Your browser still shows a picture. It is too large to compare the pixels here.';
+    const share = n => { const p = (n / (w * t)) * 100; return `${p < 1 ? 'fewer than 1' : Math.round(p)}%`; };
+    const n = different(before.first, after.first), moves = before.frames > 1 || after.frames > 1;
+    const all = moves && globalThis.ImageDecoder ? await compareFrames(before, after, share) : undefined;
+    if (all) return all;
+    if (moves) return `The first frame looks ${n ? `different: ${share(n)} of its pixels changed` : 'exactly the same'}. This browser does not let Bytetour compare the frames after it.`;
+    return n ? `Your browser still shows a picture, but ${share(n)} of the pixels are different.` : 'Your browser shows exactly the same picture.';
+  }
+
+  // An <img> only ever puts its first frame on a canvas. The others have to come from the browser's own decoder.
+  // Undefined if the decoder cannot open one of the two.
+  async function compareFrames(before, after, share) {
+    const both = [before, after].map(x => new ImageDecoder({ data: x.bytes, type: x.type })), g = sheet(after.w, after.t);
+    if (!await Promise.all(both.flatMap(d => [d.completed, d.tracks.ready])).then(() => true, () => false)) return;
+    const [had, has] = both.map(d => d.tracks.selectedTrack.frameCount), shared = Math.min(had, has);
+    const read = async (decoder, i) => {
+      const { image, complete } = await decoder.decode({ frameIndex: i, completeFramesOnly: false }).catch(() => ({})); // refused: nothing of it can be drawn
+      if (!image) return { data: [] };
+      const data = pixels(g, image);
+      image.close();
+      return { data, complete };
+    };
+    const torn = [], changed = [], tried = Math.min(shared, Math.max(1, Math.floor(MOST / (after.w * after.t))));
+    let same = 0;
+    for (let i = 0; i < tried; i++) {
+      const a = await read(both[0], i), b = await read(both[1], i);
+      if (a.complete && !b.complete) torn.push(i + 1);
+      const n = b.data.length ? different(b.data, a.data) : a.data.length;
+      if (n) changed.push([i + 1, n]); else same++;
+    }
+    both.forEach(d => d.close());
+    const out = [];
+    if (had !== has) out.push(`Your browser finds ${plural(has, 'frame')} instead of ${num(had)}.`);
+    if (torn.length) out.push(`${torn.length === 1 ? `Frame ${torn[0]} of ${num(had)} breaks` : `${num(torn.length)} of the ${num(had)} frames, starting with frame ${torn[0]}, break`} off before the end.`);
+    if (changed.length === 1) out.push(`Frame ${changed[0][0]} of ${num(had)} looks different: ${share(changed[0][1])} of its pixels changed.`);
+    if (changed.length > 1) out.push(`${changed.length === had ? 'All' : `${num(changed.length)} of the`} ${num(had)} frames look different. In the first of them, frame ${changed[0][0]}, ${share(changed[0][1])} of the pixels changed.`);
+    if (!torn.length && !changed.length) out.push(same === had && had === has ? `All ${num(had)} frames look exactly the same.` : `${same === 1 ? 'The one frame that could be compared looks' : `The ${num(same)} frames that could be compared look`} exactly the same.`);
+    if (tried < shared) out.push(`Only the first ${num(tried)} frames were compared.`);
+    return out.join(' ');
+  }
+
+  // Loads the picture. Answers with its size and the pixels of its first frame, or null if the browser refuses it.
   function picture(box, src) {
     return new Promise(done => {
       const img = h('img', { alt: 'What this file looks like' });
-      img.onload = async () => done(await pixels(img));
+      img.onload = () => {
+        const w = img.naturalWidth, t = img.naturalHeight;
+        done({ w, t, first: w * t && w * t <= LARGEST ? pixels(sheet(w, t), img) : undefined });
+      };
       img.onerror = () => { box.replaceChildren(h('p', { className: 'refused' }, 'Your browser refuses to draw this picture.')); done(null); };
       img.src = src;
       box.replaceChildren(img);
@@ -65,7 +110,7 @@
     return draw;
   }
 
-  // Shows the preview. Resolves to { image, point }: image pixels for comparing, point(offset) to follow the cursor.
+  // Shows the preview. Resolves to { image, point }: image to compare with another one, point(offset) to follow the cursor.
   bytetour.ui.preview = async function (box, file, onPick) {
     const old = url;
     if (old) setTimeout(() => URL.revokeObjectURL(old), 5000); // the browser may still be reading it
@@ -73,7 +118,10 @@
     box.replaceChildren();
     const kind = file.format && file.format.preview;
     if (kind) url = URL.createObjectURL(new Blob([file.bytes], { type: kind }));
-    if (kind && kind.startsWith('image/')) return { image: await picture(box, url) };
+    if (kind && kind.startsWith('image/')) {
+      const image = await picture(box, url);
+      return { image: image && { ...image, bytes: file.bytes, type: kind, frames: file.facts.frames } };
+    }
     if (file.facts.wave && file.facts.wave.count) return { point: wave(box, file, url, onPick) };
     if (file.facts.list) {
       box.replaceChildren(h('ul', { className: 'files' }, file.facts.list.slice(0, 8).map(x => h('li', {}, h('span', {}, x.name), h('span', {}, x.note || (x.rows === undefined ? size(x.size) : plural(x.rows, 'row'))))),

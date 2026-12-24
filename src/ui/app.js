@@ -5,7 +5,7 @@
   const bt = bytetour, { h } = bt.ui, $ = id => document.getElementById(id);
   const ROOMS = [['png', 'PNG', 'A picture'], ['gif', 'GIF', 'An animation'], ['zip', 'ZIP', 'An archive'], ['wav', 'WAV', 'A sound'], ['sqlite', 'SQLite', 'A database'], ['damaged', 'Damaged', 'A PNG with two injuries']];
 
-  let file, original, sample, intact, flips = [], shown, cursor = 0, node, held = false, stop = -1, point;
+  let file, original, sample, whole, intact, flips = [], shown, cursor = 0, node, held = false, stop = -1, point;
 
   const grid = bt.ui.grid($('grid'), { onPoint: o => { if (!held) move(o); }, onHold: hold });
   const tree = bt.ui.tree($('tree'), o => { move(o); held = true; grid.reveal(o, true); label(); });
@@ -51,6 +51,7 @@
   // Parse and draw. Used for a new file and again after every flipped bit.
   function show(bytes, name, keep) {
     file = bt.open(bytes, name);
+    if (!flips.length) whole = file;
     document.documentElement.style.setProperty('--wall', file.format ? file.format.wall : 250);
     $('filename').textContent = name;
     $('summary').textContent = file.format ? `${file.format.name}, ${bt.size(bytes.length)}. ${file.facts.summary || ''}` : `${bt.size(bytes.length)}. Bytetour has no guide for this kind of file yet.`;
@@ -90,25 +91,28 @@
     flips.forEach(f => { bytes[f.offset] ^= 1 << f.bit; });
     held = true;
     show(bytes, before.name, true);
-    const mine = file, preview = await shown;
-    await file.checked;
+    const mine = file, { image } = await shown;
+    await Promise.all([mine.checked, whole.checked]);
+    const seen = intact === undefined || !mine.format ? '' : image ? await bt.ui.compare(intact, image) : 'Your browser refuses to draw the picture.';
     if (file !== mine) return;
-    report(was, before, preview);
+    report(was, seen);
     link();
   }
 
-  function report(was, before, preview) {
+  function report(was, seen) {
     if (!flips.length) { $('broken').replaceChildren(); return; }
-    const old = new Set(bt.open(original, file.name).problems.map(p => p.text)), fresh = file.problems.filter(p => !old.has(p.text));
+    const old = new Set(whole.problems.map(p => p.text)), fresh = file.problems.map(p => p.text).filter(t => !old.has(t));
+    // Pages of a database are only read when you look at them, so a problem can be on the label and not in the list.
+    if (node.problem && node.problem !== bt.locate(whole, cursor).problem && !file.problems.some(p => p.node === node)) fresh.unshift(node.problem);
     const lines = [];
-    if (!file.format) lines.push('No program would recognize this file now. The name tag at the start is broken.');
+    if (!file.format) lines.push('The name tag at the start is broken, so Bytetour no longer knows what kind of file this is. Programs that look there first will not know either.');
     else if (was.name !== node.name) lines.push(`This spot used to be “${was.name}”. Now it reads as “${node.name}”.`);
     else if (was.value !== node.value) lines.push(`${node.name}: ${was.value} became ${node.value}.`);
     else lines.push(`One byte inside “${node.name}” is different now.`);
-    if (intact !== undefined && file.format) lines.push(preview.image ? bt.ui.compare(intact, preview.image) : 'Your browser refuses to draw the picture.');
+    if (seen) lines.push(seen);
     if (file.facts.wave) lines.push('Press play to hear the difference, if there is one.');
-    fresh.slice(0, 3).forEach(p => lines.push(p.text));
-    if (!fresh.length && file.format) lines.push('Nothing in the file gives the change away. No checksum covers this spot, so nobody would be warned.');
+    lines.push(...fresh.slice(0, 3));
+    if (!fresh.length && file.format) lines.push('Bytetour’s own checks did not notice this change. Other programs may read the file without a warning, or be stricter and refuse it.');
     $('broken').replaceChildren(h('div', { className: 'broken', role: 'status' },
       h('h2', {}, flips.length === 1 ? 'You flipped one bit' : `You flipped ${flips.length} bits`), h('ul', {}, lines.map(l => h('li', {}, l))),
       h('button', { type: 'button', className: 'button', onclick: repair }, 'Put it back')));
